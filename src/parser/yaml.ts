@@ -1,7 +1,7 @@
 import * as fs   from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
-import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition } from '../ast.js';
+import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // YAML → AST
@@ -97,6 +97,27 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
       return [{ kind: 'inspect', wallet: body.wallet }];
     }
 
+    case 'send': {
+      if (typeof body?.from   !== 'string') throw new Error(`${loc}.send: "from" must be a string`);
+      if (typeof body?.to     !== 'string') throw new Error(`${loc}.send: "to" must be a string`);
+      const rawAmt = body?.amount;
+      if (rawAmt == null) throw new Error(`${loc}.send: "amount" is required`);
+      const amtStr = String(rawAmt);
+      const type   = body?.type;
+      if (type != null && type !== 'shielded' && type !== 'unshielded')
+        throw new Error(`${loc}.send: "type" must be "shielded" or "unshielded"`);
+      const stmt: SendStmt = {
+        kind:   'send',
+        from:   body.from,
+        to:     body.to,
+        amount: amtStr,
+      };
+      if (typeof body?.name  === 'string') stmt.name  = body.name;
+      if (typeof body?.token === 'string') stmt.token = body.token;
+      if (type != null) stmt.type = type as 'shielded' | 'unshielded';
+      return [stmt];
+    }
+
     case 'wait': {
       if (typeof body !== 'object' || body === null)
         throw new Error(`${loc}.wait: must be an object`);
@@ -104,7 +125,11 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
         const condition: WaitCondition = { type: 'synced', wallet: body.synced };
         return [{ kind: 'wait', condition }];
       }
-      throw new Error(`${loc}.wait: unknown condition. Supported: { synced: <wallet-name> }`);
+      if (typeof body.confirmed === 'string') {
+        const condition: WaitCondition = { type: 'confirmed', tx: body.confirmed };
+        return [{ kind: 'wait', condition }];
+      }
+      throw new Error(`${loc}.wait: unknown condition. Supported: { synced: <wallet-name> }, { confirmed: <tx-name> }`);
     }
 
     default:

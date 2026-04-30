@@ -42,9 +42,20 @@ export interface InspectStmt {
   wallet: string;
 }
 
+export interface SendStmt {
+  kind:    'send';
+  name?:   string;                     // optional binding; required for wait confirmed
+  from:    string;                     // wallet name
+  to:      string;                     // wallet name or bech32 address
+  amount:  string;                     // decimal string, e.g. "100.5" for NIGHT
+  token?:  string;                     // 'NIGHT' or hex token ID (default: NIGHT)
+  type?:   'shielded' | 'unshielded';  // default: unshielded
+}
+
 // wait conditions — extended as more are needed
 export type WaitCondition =
-  | { type: 'synced'; wallet: string }
+  | { type: 'synced';    wallet: string }
+  | { type: 'confirmed'; tx:     string }
 
 export interface WaitStmt {
   kind:      'wait';
@@ -56,6 +67,7 @@ export type Stmt =
   | ConfigStmt
   | WalletStmt
   | InspectStmt
+  | SendStmt
   | WaitStmt;
 
 // ---------------------------------------------------------------------------

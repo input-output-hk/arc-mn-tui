@@ -12,18 +12,22 @@ import { logger }                     from './logger.js';
 
 const HELP = `
 Commands:
-  import <file>                         Load and execute a YAML step file
-  inspect <wallet>                      Print wallet addresses and balances
-  wait synced <wallet>                  Sync wallet to chain tip
-  config network <name>                 Set active network (mainnet|preprod|preview|undeployed)
-  config indexer <url>                  Override indexer URL
-  config relay <url>                    Override relay/node URL
-  config proof <url>                    Override proof server URL
-  logging <level>                       Set console log level (trace|debug|info|warn|error)
-  logging file <path> [<level>]         Write logs to a JSONL file
-  wallet <name> <mnemonic words...>     Load a wallet from a 24-word mnemonic
-  help                                  Show this message
-  exit / quit / Ctrl-D                  Exit
+  import <file>                                   Load and execute a YAML step file
+  inspect <wallet>                                Print wallet addresses and balances
+  wait synced <wallet>                            Sync wallet to chain tip
+  wait confirmed <tx-name>                        Wait for a submitted transaction to be confirmed
+  send <amount> [NIGHT] from <wallet> to <dest>   Send tokens (dest = wallet name or bech32 address)
+    [shielded]                                      Use shielded pool (default: unshielded)
+    [as <name>]                                     Bind result for "wait confirmed <name>"
+  config network <name>                           Set active network (mainnet|preprod|preview|undeployed)
+  config indexer <url>                            Override indexer URL
+  config relay <url>                              Override relay/node URL
+  config proof <url>                              Override proof server URL
+  logging <level>                                 Set console log level (trace|debug|info|warn|error)
+  logging file <path> [<level>]                   Write logs to a JSONL file
+  wallet <name> <mnemonic words...>               Load a wallet from a 24-word mnemonic
+  help                                            Show this message
+  exit / quit / Ctrl-D                            Exit
 `.trim();
 
 export async function startRepl(): Promise<void> {

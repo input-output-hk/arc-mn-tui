@@ -14,6 +14,7 @@ import {
   ShieldedAddress,
   ShieldedCoinPublicKey,
   ShieldedEncryptionPublicKey,
+  UnshieldedAddress,
 }                                                         from '@midnight-ntwrk/wallet-sdk-address-format';
 import { ShieldedWallet }                                 from '@midnight-ntwrk/wallet-sdk-shielded';
 import {
@@ -216,8 +217,6 @@ const DUST_COST_PARAMETERS = {
   feeBlocksMargin:       5,
 };
 
-const NIGHT_TOKEN_ID = '0'.repeat(64);
-
 function formatNight(balances: Record<string, bigint>): string {
   const raw = balances[NIGHT_TOKEN_ID] ?? 0n;
   const major = raw / 1_000_000n;
@@ -225,10 +224,52 @@ function formatNight(balances: Record<string, bigint>): string {
   return `${major}.${String(minor).padStart(6, '0')} NIGHT`;
 }
 
+// ---------------------------------------------------------------------------
+// Refresh balances from a live facade (called when wallet is already synced)
+// ---------------------------------------------------------------------------
+
+/** Wait for the next isSynced=true emission from the running facade and update
+ *  instance.balances.  After a send, the facade briefly emits isSynced=false
+ *  while it processes the new block, then isSynced=true with fresh balances.
+ *  firstValueFrom waits until that happens. */
+export async function refreshSync(instance: WalletInstance): Promise<void> {
+  if (!instance.facade)
+    throw new Error(`wallet "${instance.name}": no active facade — call wait synced first`);
+
+  logger.info(`wait: re-syncing "${instance.name}"`);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const state = await Rx.firstValueFrom(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (instance.facade.state() as Rx.Observable<any>).pipe(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      Rx.filter((s: any) => s.isSynced === true),
+    ),
+  );
+
+  instance.balances = {
+    shielded:   state.shielded.balances   as Record<string, bigint>,
+    unshielded: state.unshielded.balances as Record<string, bigint>,
+    dust:       state.dust.balance(new Date()) as bigint,
+  };
+
+  logger.info(`wait: "${instance.name}" re-synced`, {
+    shielded:   formatNight(instance.balances.shielded),
+    unshielded: formatNight(instance.balances.unshielded),
+  });
+}
+
 export async function startAndSync(
   instance: WalletInstance,
   network:  NetworkConfig,
 ): Promise<void> {
+  // Stop any previously running facade before creating a new one.
+  if (instance.facade) {
+    try { await (instance.facade as any).stop(); } catch { /* ignore */ }
+    instance.facade  = null;
+    instance.synced  = false;
+    instance.balances = null;
+  }
+
   const { shieldedSecretKeys, dustSecretKey, nightExternalKey, keystoreCache } = instance.keys;
   const { syncState: stateDir } = instance.cachePaths;
 
@@ -401,3 +442,145 @@ export async function startAndSync(
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_CACHE_DIR = path.join(os.homedir(), '.cache', 'midnight-tx');
+
+// ---------------------------------------------------------------------------
+// Token constants
+// ---------------------------------------------------------------------------
+
+export const NIGHT_TOKEN_ID = '0'.repeat(64);
+
+// ---------------------------------------------------------------------------
+// Send tokens
+// ---------------------------------------------------------------------------
+
+export interface SendRequest {
+  type:    'shielded' | 'unshielded';
+  tokenId: string;   // NIGHT_TOKEN_ID or hex contract token ID
+  amount:  bigint;   // raw units (NIGHT: 1 NIGHT = 1_000_000 raw)
+  to:      string;   // bech32 address
+}
+
+export async function sendTokens(
+  instance: WalletInstance,
+  network:  NetworkConfig,
+  requests: SendRequest[],
+): Promise<string> {
+  if (!instance.facade)
+    throw new Error(`wallet "${instance.name}": not connected — run "wait synced ${instance.name}" first`);
+
+  const { shieldedSecretKeys, dustSecretKey, keystoreCache } = instance.keys;
+  const ks = keystoreCache.get(network.name);
+  if (!ks) throw new Error(`wallet "${instance.name}": no keystore for network ${network.name}`);
+
+  setNetworkId(network.name);
+
+  // Group outputs by transfer type; each output carries a parsed address object.
+  const grouped = new Map<'shielded' | 'unshielded', { type: string; amount: bigint; receiverAddress: unknown }[]>();
+  for (const req of requests) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const parsed = (MidnightBech32m as any).parse(req.to);
+    const receiverAddress = req.type === 'unshielded'
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ? (parsed as any).decode(UnshieldedAddress, network.name)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      : (parsed as any).decode(ShieldedAddress,   network.name);
+    const outputs = grouped.get(req.type) ?? [];
+    outputs.push({ type: req.tokenId, amount: req.amount, receiverAddress });
+    grouped.set(req.type, outputs);
+  }
+
+  const transfers = [...grouped.entries()].map(([type, outputs]) => ({ type, outputs }));
+  const ttl       = new Date(Date.now() + 30 * 60 * 1000);
+
+  logger.info(`wallet "${instance.name}": building transaction`);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const recipe = await (instance.facade as any).transferTransaction(
+    transfers,
+    { shieldedSecretKeys, dustSecretKey },
+    { ttl },
+  );
+
+  logger.info(`wallet "${instance.name}": proving transaction`);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const signed = await (instance.facade as any).signRecipe(
+    recipe,
+    (payload: Uint8Array) => ks.signData(payload),
+  );
+
+  logger.info(`wallet "${instance.name}": submitting transaction`);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const finalized = await (instance.facade as any).finalizeRecipe(signed);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const txHash    = await (instance.facade as any).submitTransaction(finalized) as string;
+
+  logger.info(`wallet "${instance.name}": transaction submitted`, { txHash });
+  return txHash;
+}
+
+// ---------------------------------------------------------------------------
+// Wait for transaction confirmation (indexer poll)
+// ---------------------------------------------------------------------------
+
+const CONFIRM_POLL_MS    = 3_000;
+const CONFIRM_TIMEOUT_MS = 10 * 60 * 1000;  // 10 minutes
+
+const TX_CONFIRM_QUERY = `
+  query TX_CONFIRM($offset: TransactionOffset!) {
+    transactions(offset: $offset) {
+      hash
+      block { height }
+      ... on RegularTransaction {
+        transactionResult { status }
+      }
+    }
+  }
+`;
+
+export async function waitForConfirmation(
+  txHash:     string,
+  indexerUrl: string,
+): Promise<{ blockHeight: number; status: string }> {
+  const deadline  = Date.now() + CONFIRM_TIMEOUT_MS;
+  let   pollCount = 0;
+
+  logger.debug(`waitForConfirmation: polling ${indexerUrl} for hash ${txHash}`);
+
+  while (Date.now() < deadline) {
+    pollCount++;
+    try {
+      const body = JSON.stringify({ query: TX_CONFIRM_QUERY, variables: { offset: { identifier: txHash } } });
+      const resp = await fetch(indexerUrl, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      const text = await resp.text();
+      logger.trace(`waitForConfirmation: poll #${pollCount} HTTP ${resp.status}`, { body: text.slice(0, 400) });
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = JSON.parse(text) as any;
+
+      if (json?.errors) {
+        logger.warn(`waitForConfirmation: GraphQL error on poll #${pollCount}`, { errors: json.errors });
+      }
+
+      const txs: unknown[] = json?.data?.transactions ?? [];
+      if (txs.length > 0) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const tx     = txs[0] as any;
+        const height = tx.block?.height as number;
+        const status = tx.transactionResult?.status as string ?? 'unknown';
+        return { blockHeight: height, status };
+      }
+    } catch (e) {
+      logger.warn(`waitForConfirmation: poll #${pollCount} error`, { error: String(e) });
+    }
+
+    if (pollCount % 5 === 0) {
+      logger.info(`wait confirmed: still waiting (${pollCount} polls)`, { txHash: txHash.slice(0, 16) + '…' });
+    }
+    await new Promise(r => setTimeout(r, CONFIRM_POLL_MS));
+  }
+
+  throw new Error(`transaction ${txHash} not confirmed within ${CONFIRM_TIMEOUT_MS / 1000}s`);
+}

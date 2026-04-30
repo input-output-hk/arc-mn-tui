@@ -1,0 +1,47 @@
+scenario:
+  name: send-tokens
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ../local/secrets.yaml
+    - import: ../networks/preprod.yaml
+
+    # Sync the wallets before querying.
+    - wait:
+        synced: minuit
+    - wait:
+        synced: mesonuktion
+
+    # Inspect both wallets to see initial balances.
+    - inspect:
+        wallet: minuit
+    - inspect:
+        wallet: mesonuktion
+
+    # Send 1 NIGHT (unshielded) from sender to receiver.
+    # The result is bound as "tx1" for use in wait confirmed.
+    - send:
+        name: tx1
+        from: minuit
+        to: mesonuktion
+        amount: "1.234000"
+        token: NIGHT
+        type: unshielded
+
+    # Wait for the transaction to be included in a block.
+    - wait:
+        confirmed: tx1
+
+    # Sync the wallets before querying.
+    - wait:
+        synced: minuit
+    - wait:
+        synced: mesonuktion
+
+    # Inspect both wallets to see updated balances.
+    - inspect:
+        wallet: minuit
+    - inspect:
+        wallet: mesonuktion

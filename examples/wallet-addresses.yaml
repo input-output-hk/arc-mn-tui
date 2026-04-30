@@ -1,10 +1,10 @@
 scenario:
   name: wallet-addresses
   steps:
-    - import: secrets.example.yaml
+    - import: ../local/secrets.yaml
     - config:
         network: preprod
     - inspect:
         wallet: minuit
     - inspect:
-        wallet: faucet
+        wallet: majjhimayāma
