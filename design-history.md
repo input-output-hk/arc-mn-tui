@@ -307,3 +307,86 @@ defer:
 | `parallel:` barrier | Block end | Collect all branch results; aggregate unhandled failures |
 
 No `try/catch`. No block-level error grouping — deferred until a concrete use case demands it.
+
+---
+
+## Implementation Phase 1: Wallet Inspection and REPL
+
+This section records design decisions made during the first implementation sprint. The focus was on two use cases: (1) deriving wallet addresses without connecting to the network, and (2) syncing a wallet and querying its balances. A REPL was also added.
+
+### Network-Agnostic Wallet Design
+
+The initial design had a `network` field on the `wallet:` statement. This was removed: BIP39 seed derivation is pure cryptography and produces the same key material regardless of network. Bech32 addresses are encoded per-network, but only when needed. The implementation caches addresses per network inside `WalletInstance.addressCache: Map<NetworkName, WalletAddresses>`.
+
+Consequence: `wallet:` statements can appear before `config network:` in a scenario, and wallets can be reused across networks within the same session.
+
+### Import Directive
+
+Scenarios support `import: <relative-path>` as a parse-time directive that inlines the contents of a flat YAML step array. Paths are resolved relative to the importing file's directory. The primary use case is separating secrets (mnemonics) from scenario logic:
+
+```
+scenarios/my-test.yaml  →  import: ../secrets.yaml
+```
+
+`secrets.yaml` is `.gitignore`d. `secrets.example.yaml` is committed with placeholder mnemonics.
+
+Import files are flat arrays of steps (no `scenario:` wrapper). They can themselves contain `import:` directives; resolution is recursive.
+
+### Logging Facility
+
+A singleton `logger` (exported from `src/logger.ts`) supports:
+- Console output to `stderr` with ANSI colour-coded level labels
+- Optional JSONL append-only file output (BigInt-safe via `safeJson`)
+- Independent level thresholds for console and file
+- Configured at runtime via the `logging:` statement:
+
+```yaml
+- logging:
+    consoleLevel: debug
+    file: scenario.jsonl
+    fileLevel: debug
+```
+
+Per-block state emissions during wallet sync are logged at `TRACE` to avoid flooding the log file. High-level lifecycle events (restore, sync started, synced) are at `INFO`. Debug detail (path checks, emission counts) is at `DEBUG`.
+
+### Wallet Sync State Caching
+
+Each wallet can specify cache directories in its `cache_paths:` YAML block:
+
+```yaml
+- wallet:
+    name: alice
+    mnemonic: "..."
+    cache_paths:
+      level-db:   ~/.cache/mn-tx/alice/level-db
+      sync-state: ~/.cache/mn-tx/alice/sync-state
+```
+
+`~/` is expanded via `os.homedir()` at key-derivation time.
+
+**sync-state**: After the first successful sync (`isSynced === true`), the shielded, unshielded, and dust sub-wallet states are serialised via `serializeState()` to `{shielded,unshielded,dust}.dat` files. On subsequent runs, `restore(saved)` is called for each sub-wallet. If restore fails (version mismatch, corruption), the bad file is evicted and the sub-wallet starts fresh.
+
+**level-db**: Reserved for contract private state (`midnight-js-level-private-state-provider`). Not yet wired up — stored in `cachePaths` for future use when contract operations are added.
+
+### REPL
+
+`npm start` (no arguments) drops into an interactive REPL with a line-oriented text syntax. A scenario file is still run with `npm start -- <file>`. The REPL maintains a persistent `ExecutionContext` across commands.
+
+Text syntax supported in the REPL:
+
+| Command | Effect |
+|---|---|
+| `import <file>` | Load and execute a YAML step file (relative to cwd) |
+| `inspect <wallet>` | Print addresses and balances |
+| `wait synced <wallet>` | Sync wallet to chain tip |
+| `config network <name>` | Set active network |
+| `config indexer\|relay\|proof <url>` | Override individual URLs |
+| `logging <level>` | Set console log level |
+| `logging file <path> [<level>]` | Enable JSONL file logging |
+| `wallet <name> <mnemonic...>` | Load a wallet |
+
+`import` is handled directly in the REPL (not via `parseTextStmt`) because it expands to multiple statements. All other commands produce a single `Stmt` routed through the same executor as scenario files.
+
+### Process Exit
+
+The WalletFacade holds open WebSocket subscriptions that keep the Node.js event loop alive indefinitely. `process.exit(0)` is called explicitly after a scenario completes or the REPL exits.
