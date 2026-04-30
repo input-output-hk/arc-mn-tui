@@ -1,0 +1,309 @@
+# Design History
+
+This is an append-only log of design decisions for the Midnight TX DSL. Each `##` section records a design phase or revision. Earlier sections are never modified. At some point this log will be collapsed into a full design document.
+
+---
+
+## Initial Design
+
+### Goals
+
+- Standalone DSL interpreted by a TypeScript interpreter, with a REPL
+- Primary use case: orchestrating on-chain tests of Compact smart contracts on Midnight
+- Secondary use case: submitting batches of transactions for testnet load testing
+- Target network: real Midnight network (preprod/preview/mainnet)
+
+### Serialization Strategy
+
+Two surface forms over a single JSON/YAML-serializable AST:
+
+1. **Text syntax** (primary): line-oriented, REPL-friendly, indentation for blocks
+2. **YAML** (canonical serialization): for files, storage, sharing, replay
+
+Both forms parse to identical AST nodes. Files may use either form. The REPL accepts the text syntax. A session can be exported as YAML for replay.
+
+Other formats considered and rejected:
+- Pure YAML: whitespace-sensitive, multi-line blocks awkward in REPL
+- HCL: JSON-bijective and designed for infra orchestration, but unfamiliar and requires a non-trivial parser
+- S-expressions: trivially REPL-friendly and map cleanly to YAML, but less familiar to the target audience
+
+### Execution Model: Implicit Petri Net
+
+The runtime maintains a Petri net internally; users do not write Petri net syntax directly.
+
+- **Places** = named UTXOs, wallet balances, contract state slots
+- **Transitions** = transactions (consume input places, produce output places)
+- **Tokens** = coins/UTXOs present at a place
+- **`parallel:` block** = independent transitions that fire concurrently; implicit barrier at end (all branches join before continuing)
+- **`wait` statement** = block execution until a token arrives at a place (balance predicate, confirmation, block height, wallet sync)
+- **`defer:` block** = compensating arcs — cleanup transitions registered at scenario open, triggered on scenario exit (success or failure)
+- **Conflict detection**: the runtime can detect at plan time if two `parallel:` branches would consume the same UTXO
+
+### Language Constructs (Text Syntax)
+
+```
+scenario "name":
+
+  # Network configuration (can also come from a config file or CLI flags)
+  config network=preprod indexer="wss://..." proof-server="https://..."
+
+  # Wallet creation / import
+  wallet alice mnemonic="abandon abandon..."
+  wallet bob                               # ephemeral
+
+  # Faucet: fund a wallet from a known funded seed (seed loaded from --secrets file)
+  faucet -> bob amount=500 NIGHT
+
+  # Variable binding
+  let fee = 10
+
+  # Transaction submission — result bound to name (.id, .outputs, .block)
+  tx fund_bob = send 500 NIGHT from alice to bob
+
+  # Wait conditions (Petri net: token arrives at place)
+  wait confirmed fund_bob
+  wait balance bob.NIGHT >= 100
+  wait block >= 5000
+  wait synced alice
+
+  # Parallel block with implicit end-barrier
+  parallel:
+    tx t1 = call counter.increment from alice
+    tx t2 = call counter.increment from bob
+  # both t1 and t2 confirmed before continuing
+
+  # Contract operations
+  let counter = deploy Counter.contract from alice
+  tx r = call counter.increment n=5 from alice
+
+  # Loop
+  for i in range(0, 10):
+    tx = send 1 NIGHT from alice to bob
+
+  # Assertions (halt scenario on failure)
+  assert alice.balance.NIGHT >= 0
+  assert counter.state.count == 10
+
+  # Defer: cleanup runs on scenario exit even on failure
+  # Scoped to the whole scenario (not to individual blocks)
+  defer:
+    tx = send alice.balance.NIGHT NIGHT from alice to treasury
+```
+
+### YAML Canonical Form (same AST)
+
+```yaml
+scenario:
+  name: token-mint-test
+  config:
+    network: preprod
+    indexer: "wss://..."
+    proof-server: "https://..."
+  steps:
+    - wallet: { name: alice, mnemonic: "abandon abandon..." }
+    - wallet: { name: bob }
+    - faucet: { to: bob, amount: 500, token: NIGHT }
+    - let: { name: fee, value: 10 }
+    - tx: { name: fund_bob, op: send, amount: 500, token: NIGHT, from: alice, to: bob }
+    - wait: { confirmed: fund_bob }
+    - wait: { balance: "bob.NIGHT", gte: 100 }
+    - wait: { block_gte: 5000 }
+    - wait: { synced: alice }
+    - parallel:
+        - tx: { name: t1, op: call, contract: counter, method: increment, from: alice }
+        - tx: { name: t2, op: call, contract: counter, method: increment, from: bob }
+    - let: { name: counter, value: { deploy: { artifact: Counter.contract, from: alice } } }
+    - tx: { name: r, op: call, contract: counter, method: increment, args: { n: 5 }, from: alice }
+    - for: { var: i, in: { range: [0, 10] }, steps:
+        - tx: { op: send, amount: 1, token: NIGHT, from: alice, to: bob }
+      }
+    - assert: { gte: ["alice.balance.NIGHT", 0] }
+    - assert: { eq: ["counter.state.count", 10] }
+    - defer:
+        - tx: { op: send, amount: "alice.balance.NIGHT", token: NIGHT, from: alice, to: treasury }
+```
+
+### REPL Design
+
+```
+midnight-tx> wallet alice network=preprod
+[alice] Syncing... done. Balance: 1000 NIGHT
+
+midnight-tx> send 100 NIGHT from alice to "mn1abc..."
+[tx:a3f2] Building... Proving (ZK)... Submitted. Pending.
+
+midnight-tx> wait confirmed last
+[tx:a3f2] Confirmed at block 4821.
+
+midnight-tx> inspect alice
+wallet: alice | NIGHT: 900 | DUST: 42 | synced: true
+
+midnight-tx> load scenario.mnt        # parse and run a scenario file
+midnight-tx> replay scenario.yaml     # run from YAML canonical form
+midnight-tx> export last-session      # dump current session as replayable YAML
+```
+
+- `last` refers to the most recent `tx` result
+- Session state accumulates (wallets, `let` bindings, deployed contracts persist within session)
+- `export` dumps session as valid YAML scenario
+
+### Contract Artifact Handling
+
+Compiled Compact artifacts and ZK keys are assumed present at scenario start. A separate helper script/tool generates YAML metadata for a contract artifact, including:
+- Method signatures (name, argument types, return type)
+- Whether a JS witness initializer snippet is needed, and its path
+- Expected private state schema
+
+This metadata is referenced in scenarios to enable type-checking of `call` arguments at parse/plan time.
+
+### CLI Interface
+
+```bash
+midnight-tx run scenario.mnt --secrets secrets.yaml
+midnight-tx run scenario.yaml --secrets secrets.yaml
+midnight-tx repl --secrets secrets.yaml
+midnight-tx inspect-artifact Counter.contract  # generate contract YAML metadata
+```
+
+`secrets.yaml` contains the faucet wallet seed (and possibly other privileged keys). The `faucet` primitive draws from the wallet defined there.
+
+### Planned Source Layout
+
+```
+src/
+  parser/
+    lexer.ts        # tokenize text syntax
+    parser.ts       # text → AST
+    yaml.ts         # YAML ↔ AST conversion
+    ast.ts          # AST node type definitions
+  runtime/
+    executor.ts     # AST walker, async execution orchestration
+    petri.ts        # Petri net: place/transition tracking, conflict detection
+    wallet.ts       # WalletFacade lifecycle, RxJS → Promise bridging
+    providers.ts    # indexer, proof server, private state, node provider setup
+    context.ts      # execution context: variable bindings, defer stack, tx history
+  repl/
+    repl.ts         # readline loop, feeds lines to parser → executor
+    display.ts      # formatted status output
+  index.ts          # CLI entry point
+```
+
+### Resolved Design Questions
+
+| Question | Decision |
+|---|---|
+| `defer` scoping | Whole scenario only (not per-block) |
+| `parallel:` join | Implicit barrier at end of block |
+| Contract artifacts | Pre-loaded at scenario start; helper script generates YAML metadata |
+| Faucet | Built-in `faucet` primitive; seed loaded from `--secrets` CLI flag |
+| Retry on tx | Optional `retry N times` annotation on `tx` statements |
+
+### Open Design Areas
+
+**Error handling** — the interaction between `defer`, retry, and expected-failure semantics is flagged as high risk for design flaws and is deferred for a dedicated design discussion. Known requirements:
+
+- Some test scenarios expect a transaction to fail (negative testing). If it fails as expected, execution continues. If it succeeds when failure was expected, the scenario should halt/error.
+- `defer` must run even when an unexpected error aborts the scenario.
+- Retry logic on individual `tx` statements.
+- The interaction of `parallel:` barriers with partial failures (one branch fails, other succeeds) needs to be specified.
+
+---
+
+## Error Handling Design
+
+### Failure Taxonomy
+
+| Class | Examples | Retryable? |
+|---|---|---|
+| **Transient** | Network timeout, proof server overload | Yes |
+| **Rejection** | Chain rejects tx (bad args, constraint violation) | No — same tx will fail again |
+| **Assertion** | `assert` condition not met | No |
+| **DSL error** | Type error, undefined variable | No |
+
+Retry only applies to transient failures. Chain rejections are not retried regardless of `retry=N`.
+
+### Two Orthogonal Mechanisms
+
+**Mechanism 1 — trailing annotations on any fallible statement**
+
+Annotations apply to any statement involving external I/O (network, blockchain), not just `tx`. Fallible statements include: `tx`, `deploy`, `call`, `faucet`, `drain`, `let x = query ...`, `wait ... timeout=...`. Pure local operations (`let x = 5`, `assert`) are not annotatable.
+
+```
+# on_fail variants
+tx r = call counter.badMethod from alice  on_fail=continue
+# r.status == "failed", r.error.class, r.error.message; execution continues
+
+tx r = call counter.restrict from alice   on_fail=expect
+# if tx FAILS: r.status == "failed", execution continues
+# if tx SUCCEEDS: scenario halts with "expected failure, got success"
+
+# retry variants
+tx r = send 100 NIGHT from alice to bob   retry=3
+# default exponential backoff (2s → 4s → 8s, capped at 60s)
+
+tx r = send 100 NIGHT from alice to bob   retry=3 delay=5s
+# fixed delay between retries
+
+let s = query counter.publicState          retry=5 backoff=1s..30s
+# exponential backoff between 1s and 30s
+
+# wait with timeout
+wait confirmed t1  timeout=120s on_fail=continue
+```
+
+`on_fail=expect` is only meaningful for blockchain operations (testing chain rejection). It is a parse/plan-time error if applied to `wait` or `query`.
+
+**Mechanism 2 — scenario-level `defer:` block**
+
+```
+scenario "test":
+  let counter = deploy Counter.contract from alice
+  defer:
+    tx = call counter.cleanup from alice  on_fail=continue
+  # ... rest of scenario
+```
+
+- Runs at scenario exit regardless of how it exits (success, failure, assertion error)
+- `defer` steps default to `on_fail=continue` (cleanup is best-effort by default)
+- Failures within `defer` are logged but do not override the original exit reason
+- `on_fail=abort` is allowed but unusual
+
+### `drain` Primitive
+
+The primary use of `defer` is returning funds to the faucet. `drain` handles this:
+
+```
+drain alice to faucet             # send all NIGHT + unshield, return to faucet
+drain alice to "mn1abc..."        # drain to an explicit address
+drain-all to faucet               # drain all wallets in scope to faucet
+```
+
+`drain` implicitly waits for any pending txs to settle, unshields shielded NIGHT if configured, then sends the total balance. It is itself a tx (or two), so `on_fail=continue` is important in `defer`.
+
+Typical cleanup pattern:
+```
+defer:
+  drain alice to faucet   on_fail=continue
+  drain bob to faucet     on_fail=continue
+```
+
+### `parallel:` + Error Handling
+
+- **Pre-flight**: Petri net conflict check before any branch executes. If two branches share an input UTXO, fail immediately — no submissions occur.
+- **Execution**: All branches run concurrently. No cross-branch cancellation once started.
+- **Barrier**: Collects all branch results. Branches with `on_fail=continue/expect` that triggered their annotation are **not** counted as barrier failures. Unhandled failures propagate as an aggregate error.
+- **Consequence**: Transactions already submitted to the chain cannot be undone. `defer` provides the only recovery path.
+
+### Interaction Table
+
+| Construct | Scope | Purpose |
+|---|---|---|
+| `on_fail=continue` | Per-statement | Capture failure, keep going |
+| `on_fail=expect` | Per-statement (tx/call/deploy only) | Assert tx fails; halt if it doesn't |
+| `retry=N` | Per-statement | Retry transient failures N times |
+| `retry=N delay=Xs` | Per-statement | Fixed delay between retries |
+| `retry=N backoff=Xs..Ys` | Per-statement | Exponential backoff |
+| `defer:` | Whole scenario | Best-effort cleanup on any exit; steps default to `on_fail=continue` |
+| `parallel:` barrier | Block end | Collect all branch results; aggregate unhandled failures |
+
+No `try/catch`. No block-level error grouping — deferred until a concrete use case demands it.
