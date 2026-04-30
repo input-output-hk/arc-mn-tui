@@ -1,0 +1,54 @@
+import * as fs   from 'node:fs';
+import * as path from 'node:path';
+import { parseYamlScenario } from './parser/yaml.js';
+import { executeScenario }   from './runtime/executor.js';
+import { startRepl }         from './repl.js';
+
+// ---------------------------------------------------------------------------
+// CLI entry point
+//
+// Usage:
+//   tsx src/index.ts <scenario.yaml>
+//   node dist/index.js <scenario.yaml>
+// ---------------------------------------------------------------------------
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  if (args.length === 0) {
+    await startRepl();
+    process.exit(0);
+  }
+
+  const scenarioPath = path.resolve(args[0]);
+  if (!fs.existsSync(scenarioPath)) {
+    console.error(`Error: file not found: ${scenarioPath}`);
+    process.exit(1);
+  }
+
+  let source: string;
+  try {
+    source = fs.readFileSync(scenarioPath, 'utf-8');
+  } catch (e) {
+    console.error(`Error reading file: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+
+  let scenario;
+  try {
+    // Pass the scenario file's directory so that relative `import:` paths resolve correctly.
+    scenario = parseYamlScenario(source, path.dirname(scenarioPath));
+  } catch (e) {
+    console.error(`Parse error: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+
+  try {
+    await executeScenario(scenario);
+  } catch (e) {
+    console.error(`\nScenario failed: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+main();

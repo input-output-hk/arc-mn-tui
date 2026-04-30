@@ -1,0 +1,5 @@
+dev-env.sh
+node_modules/
+dist/
+local/secrets.yaml
+local/secrets.yaml.gpg

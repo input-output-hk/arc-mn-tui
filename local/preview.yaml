@@ -1,0 +1,5 @@
+- config:
+    network: preview
+    nodeUrl: https://rpc.preview.midnight.network
+    indexerUrl: https://indexer.preview.midnight.network/api/v4/graphql
+    proofServerUrl: http://localhost:6300

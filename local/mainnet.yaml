@@ -1,0 +1,5 @@
+- config:
+    network: mainnet
+    nodeUrl: http://192.168.1.11:9945
+    indexerUrl: http://192.168.1.11:8089/api/v4/graphql
+    proofServerUrl: http://192.168.1.11:6301
