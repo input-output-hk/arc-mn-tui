@@ -42,11 +42,8 @@ scenario:
     - wait:
         confirmed: mint1
 
-    # Sync mesonuktion so it can receive the tokens.
-    - wait:
-        synced: mesonuktion
-
     # Send 10 000 of the newly minted tokens (shielded) to mesonuktion.
+    # mesonuktion is auto-synced on first use.
     - send:
         name: tx-send-ft
         from: minuit

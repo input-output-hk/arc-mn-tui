@@ -101,9 +101,17 @@ const offset = txHash.replace(/^0x/, '').length === 66
 
 **Root cause**: `ChargedState` and `ContractState` are WASM-bindgen objects from `@midnight-ntwrk/ledger-v8` / `@midnight-ntwrk/onchain-runtime-v3`. Their only enumerable JS property is `__wbg_ptr` (a WASM heap pointer). They do not implement `Symbol.iterator` or expose their fields as JS properties.
 
-**Resolution**: Both classes expose a `.toString()` method that serialises the internal WASM state to a JSON string. For the raw case, call `contractState.data.toString()` (where `.data` is the `ChargedState`) and `JSON.parse` the result. The managed case is unaffected — it calls the compiled contract's `ledger()` function which accepts the `ChargedState` directly via WASM.
+**Partial fix (incorrect)**: An earlier attempt called `contractState.data.toString()` and `JSON.parse`'d the result. This worked transiently for a simple initial state, but `ChargedState.toString()` emits a Rust Debug string (e.g. `"Array(2) [field0, field1]"`) not JSON, so it broke once the contract state became non-trivial.
 
-**How to discover**: Inspect the WASM-bindgen JS wrapper at `node_modules/@midnight-ntwrk/onchain-runtime-v3/midnight_onchain_runtime_wasm_bg.js`. Every WASM class lists its methods explicitly; `serialize()` is on `ContractState` (returns `any`), `toString()` is on both `ContractState` and `ChargedState`.
+**Correct resolution**: Use the `StateValue` API. `ChargedState.state` returns a `StateValue` WASM object; `StateValue.encode()` returns a plain JS value (object/array/primitive) regardless of the state's runtime shape. Pass that to `serializeContractState()`:
+```typescript
+const stateValue = charged.state;
+const encoded    = stateValue.encode();
+return serializeContractState(encoded);
+```
+The managed case is unaffected — it calls the compiled contract's `ledger()` function which accepts the `ChargedState` directly via WASM.
+
+**How to discover**: Inspect the WASM-bindgen JS wrapper at `node_modules/@midnight-ntwrk/onchain-runtime-v3/midnight_onchain_runtime_wasm_bg.js`. Every WASM class lists its methods explicitly. `ChargedState` exposes `.state` (returns `StateValue`) and `.toString(compact?)`. `StateValue` exposes `.encode()` (returns `any`) and `.decode(any)` — the right round-trip API.
 
 ---
 

@@ -494,8 +494,10 @@ export async function sendTokens(
   network:  NetworkConfig,
   requests: SendRequest[],
 ): Promise<string> {
-  if (!instance.facade)
-    throw new Error(`wallet "${instance.name}": not connected — run "wait synced ${instance.name}" first`);
+  if (!instance.facade) {
+    logger.info(`wallet "${instance.name}": auto-syncing before send`);
+    await startAndSync(instance, network);
+  }
 
   const { shieldedSecretKeys, dustSecretKey, keystoreCache } = instance.keys;
   const ks = keystoreCache.get(network.name);
@@ -560,8 +562,10 @@ export async function designateForDust(
   network:   NetworkConfig,
   receiver?: string,
 ): Promise<string> {
-  if (!instance.facade)
-    throw new Error(`wallet "${instance.name}": not connected — run "wait synced ${instance.name}" first`);
+  if (!instance.facade) {
+    logger.info(`wallet "${instance.name}": auto-syncing before designate`);
+    await startAndSync(instance, network);
+  }
 
   const ks = instance.keys.keystoreCache.get(network.name);
   if (!ks) throw new Error(`wallet "${instance.name}": no keystore for network ${network.name}`);
@@ -619,8 +623,10 @@ export async function dedesignateFromDust(
   instance: WalletInstance,
   network:  NetworkConfig,
 ): Promise<string> {
-  if (!instance.facade)
-    throw new Error(`wallet "${instance.name}": not connected — run "wait synced ${instance.name}" first`);
+  if (!instance.facade) {
+    logger.info(`wallet "${instance.name}": auto-syncing before dedesignate`);
+    await startAndSync(instance, network);
+  }
 
   const { shieldedSecretKeys, dustSecretKey, keystoreCache } = instance.keys;
   const ks = keystoreCache.get(network.name);
@@ -736,8 +742,10 @@ async function buildWalletProvider(
   network:  NetworkConfig,
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): Promise<{ walletProvider: any; coinPublicKey: string; encPublicKey: string }> {
-  if (!instance.facade)
-    throw new Error(`wallet "${instance.name}": not connected — run "wait synced ${instance.name}" first`);
+  if (!instance.facade) {
+    logger.info(`wallet "${instance.name}": auto-syncing before contract operation`);
+    await startAndSync(instance, network);
+  }
 
   const { shieldedSecretKeys, dustSecretKey, keystoreCache } = instance.keys;
   const ks = keystoreCache.get(network.name);
@@ -1075,18 +1083,18 @@ export async function queryContractState(
     return serializeContractState((mod.ledger as any)(contractState.data));
   } else {
     // contractState is a WASM ContractState; .data is a WASM ChargedState.
-    // Both expose a toString() that serialises to JSON internally.  The WASM
-    // call is inside the try so opaque WASM exceptions get a useful message.
+    // ChargedState.toString() emits a Rust Debug string (not always JSON).
+    // The correct path is: ChargedState.state → StateValue, then StateValue.encode()
+    // which returns a plain JS value regardless of the state's runtime shape.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const charged = (contractState as any)?.data;
     if (!charged) return null;
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const text: string = typeof (charged as any).toString === 'function'
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ? (charged as any).toString()
-        : JSON.stringify(charged);
-      return JSON.parse(text);
+      const stateValue = (charged as any).state;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const encoded   = (stateValue as any).encode();
+      return serializeContractState(encoded);
     } catch (e) {
       throw new Error(`contract: failed to serialise raw state: ${e instanceof Error ? e.message : String(e)}`);
     }
