@@ -1,6 +1,7 @@
-import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, InspectStmt, SendStmt, WaitStmt } from '../ast.js';
+import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt } from '../ast.js';
 import { ExecutionContext } from './context.js';
-import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, waitForConfirmation, NIGHT_TOKEN_ID, type SendRequest } from './wallet.js';
+import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, NIGHT_TOKEN_ID, type SendRequest } from './wallet.js';
+import { isPgpArmored, decryptWithGpg } from '../gpg.js';
 import { logger } from '../logger.js';
 
 // ---------------------------------------------------------------------------
@@ -17,12 +18,19 @@ export async function executeScenario(scenario: Scenario): Promise<void> {
 
 export async function executeStmt(stmt: Stmt, ctx: ExecutionContext): Promise<void> {
   switch (stmt.kind) {
-    case 'logging': return executeLogging(stmt);
-    case 'config':  return executeConfig(stmt, ctx);
-    case 'wallet':  return executeWallet(stmt, ctx);
-    case 'inspect': return executeInspect(stmt, ctx);
-    case 'send':    return executeSend(stmt, ctx);
-    case 'wait':    return executeWait(stmt, ctx);
+    case 'logging':     return executeLogging(stmt);
+    case 'config':      return executeConfig(stmt, ctx);
+    case 'wallet':      return executeWallet(stmt, ctx);
+    case 'comment':     return executeComment(stmt);
+    case 'inspect':     return executeInspect(stmt, ctx);
+    case 'send':        return executeSend(stmt, ctx);
+    case 'designate':   return executeDesignate(stmt, ctx);
+    case 'dedesignate': return executeDedesignate(stmt, ctx);
+    case 'deploy':      return executeDeploy(stmt, ctx);
+    case 'mint':        return executeMint(stmt, ctx);
+    case 'contract':    return executeContract(stmt, ctx);
+    case 'wait':        return executeWait(stmt, ctx);
+    case 'sleep':       return executeSleep(stmt);
   }
 }
 
@@ -66,9 +74,22 @@ function executeConfig(stmt: ConfigStmt, ctx: ExecutionContext): void {
 // ---------------------------------------------------------------------------
 
 async function executeWallet(stmt: WalletStmt, ctx: ExecutionContext): Promise<void> {
-  const instance = await deriveKeys(stmt.name, stmt.mnemonic, stmt.cachePaths);
+  let mnemonic = stmt.mnemonic;
+  if (isPgpArmored(mnemonic)) {
+    logger.info(`wallet: decrypting mnemonic for "${stmt.name}" via gpg-agent`);
+    mnemonic = await decryptWithGpg(mnemonic);
+  }
+  const instance = await deriveKeys(stmt.name, mnemonic, stmt.cachePaths);
   ctx.addWallet(instance);
   logger.info(`wallet: loaded "${stmt.name}"`);
+}
+
+// ---------------------------------------------------------------------------
+// comment
+// ---------------------------------------------------------------------------
+
+function executeComment(stmt: CommentStmt): void {
+  logger.info(`# ${stmt.message}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -105,14 +126,15 @@ function executeInspect(stmt: InspectStmt, ctx: ExecutionContext): void {
       const s = w.balances.shielded[id]   ?? 0n;
       const u = w.balances.unshielded[id] ?? 0n;
       if (s + u > 0n) {
-        otherTokens[id.slice(0, 8) + '…'] = { shielded: String(s), unshielded: String(u) };
+        otherTokens[id] = { shielded: String(s), unshielded: String(u) };
       }
     }
 
     logger.info(`inspect: balances for "${w.name}"`, {
-      NIGHT_shielded:   `${formatBalance(nightShielded)} NIGHT`,
-      NIGHT_unshielded: `${formatBalance(nightUnshielded)} NIGHT`,
-      DUST:             `${formatBalance(w.balances.dust, 15)} DUST`,
+      NIGHT_shielded:        `${formatBalance(nightShielded)} NIGHT`,
+      NIGHT_unshielded:      `${formatBalance(nightUnshielded)} NIGHT`,
+      DUST:                  `${formatBalance(w.balances.dust, 15)} DUST`,
+      DUST_generating_utxos: w.balances.designatedUtxos,
       ...(Object.keys(otherTokens).length > 0 ? { other: otherTokens } : {}),
     });
   }
@@ -148,16 +170,29 @@ function resolveRecipient(
   return type === 'shielded' ? addresses.shielded : addresses.unshielded;
 }
 
-async function executeSend(stmt: SendStmt, ctx: ExecutionContext): Promise<void> {
-  const sender    = ctx.getWallet(stmt.from);
-  const type      = stmt.type ?? 'unshielded';
-  const tokenId   = (!stmt.token || stmt.token.toUpperCase() === 'NIGHT')
-    ? NIGHT_TOKEN_ID
-    : stmt.token;
-  const amount    = parseAmount(stmt.amount, tokenId);
-  const toAddress = resolveRecipient(stmt.to, type, ctx);
+/** Resolve a token name to its canonical token ID via context bindings or the NIGHT shorthand. */
+function resolveTokenId(name: string, ctx: ExecutionContext): string {
+  if (name.toUpperCase() === 'NIGHT') return NIGHT_TOKEN_ID;
+  return ctx.resolveTokenId(name);
+}
 
-  const requests: SendRequest[] = [{ type, tokenId, amount, to: toAddress }];
+async function executeSend(stmt: SendStmt, ctx: ExecutionContext): Promise<void> {
+  const sender = ctx.getWallet(stmt.from);
+
+  if (!stmt.unshielded && !stmt.shielded)
+    throw new Error(`send: at least one of "unshielded" or "shielded" must be specified`);
+
+  const requests: SendRequest[] = [];
+
+  for (const [type, pool] of [['unshielded', stmt.unshielded], ['shielded', stmt.shielded]] as const) {
+    if (!pool) continue;
+    const toAddress = resolveRecipient(stmt.to, type, ctx);
+    for (const [tokenName, amountStr] of Object.entries(pool)) {
+      const tokenId = resolveTokenId(tokenName, ctx);
+      const amount  = parseAmount(amountStr, tokenId);
+      requests.push({ type, tokenId, amount, to: toAddress });
+    }
+  }
 
   const txHash = await sendTokens(sender, ctx.network, requests);
 
@@ -165,6 +200,105 @@ async function executeSend(stmt: SendStmt, ctx: ExecutionContext): Promise<void>
     ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
     logger.info(`send: transaction bound as "${stmt.name}"`, { txHash });
   }
+}
+
+// ---------------------------------------------------------------------------
+// designate / dedesignate
+// ---------------------------------------------------------------------------
+
+async function executeDesignate(stmt: DesignateStmt, ctx: ExecutionContext): Promise<void> {
+  const w = ctx.getWallet(stmt.wallet);
+
+  // Resolve optional receiver: wallet name → dust address, or pass raw bech32.
+  let receiver: string | undefined;
+  if (stmt.receiver) {
+    const rw = ctx.wallets.get(stmt.receiver);
+    receiver = rw ? computeAddresses(rw, ctx.network.name).dust : stmt.receiver;
+  }
+
+  const txHash = await designateForDust(w, ctx.network, receiver);
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`designate: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+async function executeDedesignate(stmt: DedesignateStmt, ctx: ExecutionContext): Promise<void> {
+  const w = ctx.getWallet(stmt.wallet);
+
+  const txHash = await dedesignateFromDust(w, ctx.network);
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`dedesignate: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// deploy
+// ---------------------------------------------------------------------------
+
+async function executeDeploy(stmt: DeployStmt, ctx: ExecutionContext): Promise<void> {
+  const w = ctx.getWallet(stmt.wallet);
+  const contractAddress = await deployManagedContract(w, ctx.network, stmt.managed, stmt.witnesses);
+  if (stmt.name) {
+    ctx.addContract(stmt.name, contractAddress);
+    logger.info(`deploy: contract bound as "${stmt.name}"`, { contractAddress });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// mint
+// ---------------------------------------------------------------------------
+
+async function executeMint(stmt: MintStmt, ctx: ExecutionContext): Promise<void> {
+  const w               = ctx.getWallet(stmt.wallet);
+  const contractAddress = ctx.resolveContract(stmt.contract);
+  const amount          = BigInt(stmt.amount);
+  const pool            = stmt.pool ?? 'shielded';
+
+  let txHash: string;
+  if (pool === 'unshielded') {
+    txHash = await mintUnshieldedTokens(w, ctx.network, contractAddress, stmt.managed, amount);
+    if (stmt.tokenName) {
+      // For unshielded tokens the token ID is the contract address itself.
+      ctx.addToken(stmt.tokenName, contractAddress);
+      logger.info(`mint: token type bound as "${stmt.tokenName}"`, { tokenType: contractAddress });
+    }
+  } else {
+    const result = await mintShieldedTokens(w, ctx.network, contractAddress, stmt.managed, amount);
+    txHash = result.txHash;
+    if (stmt.tokenName) {
+      ctx.addToken(stmt.tokenName, result.tokenType);
+      logger.info(`mint: token type bound as "${stmt.tokenName}"`, { tokenType: result.tokenType });
+    }
+  }
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`mint: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// contract
+// ---------------------------------------------------------------------------
+
+async function executeContract(stmt: ContractStmt, ctx: ExecutionContext): Promise<void> {
+  const address = ctx.resolveContract(stmt.address);
+  logger.info(`contract: querying state of ${address}`);
+  const state = await queryContractState(address, ctx.network, stmt.managed);
+  logger.info(`contract: state of ${address}`, state);
+}
+
+// ---------------------------------------------------------------------------
+// sleep
+// ---------------------------------------------------------------------------
+
+async function executeSleep(stmt: SleepStmt): Promise<void> {
+  logger.info(`sleep: waiting ${stmt.seconds}s`);
+  await new Promise(r => setTimeout(r, stmt.seconds * 1000));
 }
 
 // ---------------------------------------------------------------------------

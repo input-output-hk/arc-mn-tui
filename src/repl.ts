@@ -12,22 +12,34 @@ import { logger }                     from './logger.js';
 
 const HELP = `
 Commands:
-  import <file>                                   Load and execute a YAML step file
-  inspect <wallet>                                Print wallet addresses and balances
-  wait synced <wallet>                            Sync wallet to chain tip
-  wait confirmed <tx-name>                        Wait for a submitted transaction to be confirmed
-  send <amount> [NIGHT] from <wallet> to <dest>   Send tokens (dest = wallet name or bech32 address)
-    [shielded]                                      Use shielded pool (default: unshielded)
-    [as <name>]                                     Bind result for "wait confirmed <name>"
-  config network <name>                           Set active network (mainnet|preprod|preview|undeployed)
-  config indexer <url>                            Override indexer URL
-  config relay <url>                              Override relay/node URL
-  config proof <url>                              Override proof server URL
-  logging <level>                                 Set console log level (trace|debug|info|warn|error)
-  logging file <path> [<level>]                   Write logs to a JSONL file
-  wallet <name> <mnemonic words...>               Load a wallet from a 24-word mnemonic
-  help                                            Show this message
-  exit / quit / Ctrl-D                            Exit
+  import <file>                                          Load and execute a YAML step file
+  inspect <wallet>                                       Print wallet addresses and balances
+  wait synced <wallet>                                   Sync wallet to chain tip (or refresh if already synced)
+  wait confirmed <tx-name>                               Wait for a submitted transaction to be confirmed
+  sleep <seconds>                                        Pause execution for the given number of seconds
+  send <amount> [NIGHT] from <wallet> to <dest>          Send tokens (dest = wallet name or bech32 address)
+    [shielded]                                             Use shielded pool (default: unshielded)
+    [as <name>]                                            Bind result for "wait confirmed <name>"
+  designate <wallet> [to <receiver>] [as <name>]         Register all NIGHT UTXOs for DUST generation
+  dedesignate <wallet> [as <name>]                       Deregister all NIGHT UTXOs from DUST generation
+  deploy <managed-path> from <wallet>                    Deploy a compiled Compact contract
+    [witnesses <path>]                                     Path to witnesses JS module
+    [as <name>]                                            Bind contract address as <name>
+  mint <amount> from <wallet> at <contract>              Mint fungible tokens (shielded by default)
+    managed <path>                                         Path to managed/ dir (required)
+    [unshielded]                                           Mint to unshielded pool instead
+    [as <name>]                                            Bind txHash for "wait confirmed <name>"
+    [token <name>]                                         Bind token type ID for use in send
+  contract <address> [managed <path>]                    Query public ledger state of a contract
+  config network <name>                                  Set active network (mainnet|preprod|preview|undeployed)
+  config indexer <url>                                   Override indexer URL
+  config relay <url>                                     Override relay/node URL
+  config proof <url>                                     Override proof server URL
+  logging <level>                                        Set console log level (trace|debug|info|warn|error)
+  logging file <path> [<level>]                          Write logs to a JSONL file
+  wallet <name> <mnemonic words...>                      Load a wallet from a 24-word mnemonic
+  help                                                   Show this message
+  exit / quit / Ctrl-D                                   Exit
 `.trim();
 
 export async function startRepl(): Promise<void> {
@@ -81,7 +93,9 @@ export async function startRepl(): Promise<void> {
         if (e instanceof ParseError) {
           process.stderr.write(`parse error: ${e.message}\n`);
         } else {
-          process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`);
+          const msg   = e instanceof Error ? e.message : String(e);
+          const stack = e instanceof Error ? e.stack   : undefined;
+          logger.error(msg, stack ? { stack } : undefined);
         }
       }
 

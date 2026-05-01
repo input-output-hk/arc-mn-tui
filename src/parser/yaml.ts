@@ -1,7 +1,7 @@
 import * as fs   from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
-import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt } from '../ast.js';
+import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // YAML → AST
@@ -57,6 +57,13 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
       return parseImportFile(path.resolve(baseDir, body));
     }
 
+    case 'comment': {
+      if (typeof body !== 'string')
+        throw new Error(`${loc}.comment: value must be a string`);
+      const stmt: CommentStmt = { kind: 'comment', message: body };
+      return [stmt];
+    }
+
     case 'logging': {
       return [{
         kind:         'logging',
@@ -98,23 +105,75 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
     }
 
     case 'send': {
-      if (typeof body?.from   !== 'string') throw new Error(`${loc}.send: "from" must be a string`);
-      if (typeof body?.to     !== 'string') throw new Error(`${loc}.send: "to" must be a string`);
-      const rawAmt = body?.amount;
-      if (rawAmt == null) throw new Error(`${loc}.send: "amount" is required`);
-      const amtStr = String(rawAmt);
-      const type   = body?.type;
-      if (type != null && type !== 'shielded' && type !== 'unshielded')
-        throw new Error(`${loc}.send: "type" must be "shielded" or "unshielded"`);
-      const stmt: SendStmt = {
-        kind:   'send',
-        from:   body.from,
-        to:     body.to,
-        amount: amtStr,
+      if (typeof body?.from !== 'string') throw new Error(`${loc}.send: "from" must be a string`);
+      if (typeof body?.to   !== 'string') throw new Error(`${loc}.send: "to" must be a string`);
+
+      const parseTokenMap = (pool: Raw, poolName: string): Record<string, string> => {
+        if (typeof pool !== 'object' || pool === null || Array.isArray(pool))
+          throw new Error(`${loc}.send.${poolName}: must be a map of token → amount`);
+        const result: Record<string, string> = {};
+        for (const [k, v] of Object.entries(pool as Record<string, unknown>)) {
+          if (v == null) throw new Error(`${loc}.send.${poolName}.${k}: amount must not be null`);
+          result[k] = String(v);
+        }
+        return result;
       };
-      if (typeof body?.name  === 'string') stmt.name  = body.name;
-      if (typeof body?.token === 'string') stmt.token = body.token;
-      if (type != null) stmt.type = type as 'shielded' | 'unshielded';
+
+      const stmt: SendStmt = { kind: 'send', from: body.from, to: body.to };
+      if (typeof body?.name === 'string') stmt.name = body.name;
+      if (body?.unshielded != null) stmt.unshielded = parseTokenMap(body.unshielded, 'unshielded');
+      if (body?.shielded   != null) stmt.shielded   = parseTokenMap(body.shielded,   'shielded');
+      if (!stmt.unshielded && !stmt.shielded)
+        throw new Error(`${loc}.send: at least one of "unshielded" or "shielded" must be specified`);
+      return [stmt];
+    }
+
+    case 'designate': {
+      if (typeof body?.wallet !== 'string') throw new Error(`${loc}.designate: "wallet" must be a string`);
+      const stmt: DesignateStmt = { kind: 'designate', wallet: body.wallet };
+      if (typeof body?.receiver === 'string') stmt.receiver = body.receiver;
+      if (typeof body?.name     === 'string') stmt.name     = body.name;
+      return [stmt];
+    }
+
+    case 'dedesignate': {
+      if (typeof body?.wallet !== 'string') throw new Error(`${loc}.dedesignate: "wallet" must be a string`);
+      const stmt: DedesignateStmt = { kind: 'dedesignate', wallet: body.wallet };
+      if (typeof body?.name === 'string') stmt.name = body.name;
+      return [stmt];
+    }
+
+    case 'deploy': {
+      if (typeof body?.wallet  !== 'string') throw new Error(`${loc}.deploy: "wallet" must be a string`);
+      if (typeof body?.managed !== 'string') throw new Error(`${loc}.deploy: "managed" must be a string`);
+      const stmt: DeployStmt = { kind: 'deploy', wallet: body.wallet, managed: body.managed };
+      if (typeof body?.witnesses === 'string') stmt.witnesses = body.witnesses;
+      if (typeof body?.name      === 'string') stmt.name      = body.name;
+      return [stmt];
+    }
+
+    case 'mint': {
+      if (typeof body?.wallet   !== 'string') throw new Error(`${loc}.mint: "wallet" must be a string`);
+      if (typeof body?.contract !== 'string') throw new Error(`${loc}.mint: "contract" must be a string`);
+      if (typeof body?.managed  !== 'string') throw new Error(`${loc}.mint: "managed" must be a string`);
+      if (body?.amount == null)               throw new Error(`${loc}.mint: "amount" is required`);
+      const pool = body?.pool;
+      if (pool != null && pool !== 'shielded' && pool !== 'unshielded')
+        throw new Error(`${loc}.mint.pool: must be "shielded" or "unshielded"`);
+      const stmt: MintStmt = {
+        kind: 'mint', wallet: body.wallet, contract: body.contract,
+        managed: body.managed, amount: String(body.amount),
+      };
+      if (pool)                                stmt.pool      = pool as 'shielded' | 'unshielded';
+      if (typeof body?.name       === 'string') stmt.name      = body.name;
+      if (typeof body?.['token-name'] === 'string') stmt.tokenName = body['token-name'];
+      return [stmt];
+    }
+
+    case 'contract': {
+      if (typeof body?.address !== 'string') throw new Error(`${loc}.contract: "address" must be a string`);
+      const stmt: ContractStmt = { kind: 'contract', address: body.address };
+      if (typeof body?.managed === 'string') stmt.managed = body.managed;
       return [stmt];
     }
 
@@ -130,6 +189,14 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
         return [{ kind: 'wait', condition }];
       }
       throw new Error(`${loc}.wait: unknown condition. Supported: { synced: <wallet-name> }, { confirmed: <tx-name> }`);
+    }
+
+    case 'sleep': {
+      const secs = Number(body);
+      if (!Number.isFinite(secs) || secs < 0)
+        throw new Error(`${loc}.sleep: value must be a non-negative number of seconds`);
+      const stmt: SleepStmt = { kind: 'sleep', seconds: secs };
+      return [stmt];
     }
 
     default:

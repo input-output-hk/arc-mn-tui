@@ -1,0 +1,32 @@
+scenario:
+  name: deploy-fungible-token
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ../local/secrets.yaml
+    - import: ../local/preprod.yaml
+
+    # Sync the deploying wallet.
+    - wait:
+        synced: minuit
+
+    # Inspect initial balances.
+    - inspect:
+        wallet: minuit
+
+    # Deploy the fungible-token contract.
+    # The compiled artifacts (contract/index.js + ZK keys) must already exist
+    # under managed/.  Run "compact compile ..." first if they don't.
+    # The deployed contract address is bound as "ft" for use in subsequent steps.
+    - deploy:
+        wallet: minuit
+        managed: ./contracts/managed/fungible-token
+        witnesses: ./contracts/witness-provider/fungible-token.js
+        name: ft
+
+    # Query the freshly deployed contract's public state to verify deployment.
+    - contract:
+        address: ft
+        managed: ./contracts/managed/fungible-token

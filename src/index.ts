@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { parseYamlScenario } from './parser/yaml.js';
 import { executeScenario }   from './runtime/executor.js';
 import { startRepl }         from './repl.js';
+import { logger }            from './logger.js';
 
 // ---------------------------------------------------------------------------
 // CLI entry point
@@ -45,7 +46,9 @@ async function main(): Promise<void> {
   try {
     await executeScenario(scenario);
   } catch (e) {
-    console.error(`\nScenario failed: ${e instanceof Error ? e.message : String(e)}`);
+    const msg   = e instanceof Error ? e.message : String(e);
+    const stack = e instanceof Error ? e.stack   : undefined;
+    logger.error(`scenario failed: ${msg}`, stack ? { stack } : undefined);
     process.exit(1);
   }
   process.exit(0);

@@ -1,5 +1,6 @@
 import * as fs   from 'node:fs';
 import * as path from 'node:path';
+import * as yaml from 'js-yaml';
 
 // ---------------------------------------------------------------------------
 // Log levels
@@ -42,6 +43,28 @@ export function safeJson(v: unknown): string {
   return JSON.stringify(v, (_, val) => (typeof val === 'bigint' ? val.toString() + 'n' : val));
 }
 
+/** Recursively prepare a value for YAML serialisation: BigInt → string, etc. */
+function prepareForYaml(v: unknown): unknown {
+  if (v === null || v === undefined) return v;
+  if (typeof v === 'bigint') return v.toString();
+  if (v instanceof Uint8Array) return '0x' + Buffer.from(v).toString('hex');
+  if (v instanceof Map) return prepareForYaml(Object.fromEntries(v.entries()));
+  if (v instanceof Set) return prepareForYaml([...v]);
+  if (Array.isArray(v)) return v.map(prepareForYaml);
+  if (typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>))
+      out[k] = prepareForYaml(val);
+    return out;
+  }
+  return v;
+}
+
+/** Serialise data as indented YAML for human-readable console output. */
+function safeYaml(v: unknown): string {
+  return yaml.dump(prepareForYaml(v), { lineWidth: -1, indent: 2 }).trimEnd();
+}
+
 function timestamp(): string {
   return new Date().toTimeString().slice(0, 8);  // HH:MM:SS
 }
@@ -78,8 +101,12 @@ class Logger {
     // Console
     if (num >= LEVEL_NUM[this.consoleLevel]) {
       const colored = `${LEVEL_COLOR[level]}${label}${C.reset}`;
-      const suffix  = data !== undefined ? ` ${safeJson(data)}` : '';
-      process.stderr.write(`${colored} ${timestamp()} ${msg}${suffix}\n`);
+      if (data !== undefined) {
+        const block  = safeYaml(data).split('\n').map(l => '  ' + l).join('\n');
+        process.stderr.write(`${colored} ${timestamp()} ${msg}\n${block}\n`);
+      } else {
+        process.stderr.write(`${colored} ${timestamp()} ${msg}\n`);
+      }
     }
 
     // JSONL file

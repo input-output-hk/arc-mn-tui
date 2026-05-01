@@ -1,4 +1,4 @@
-import type { Stmt, NetworkName, LogLevel, SendStmt } from '../ast.js';
+import type { Stmt, NetworkName, LogLevel, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // Line-oriented text syntax → Stmt
@@ -15,6 +15,11 @@ import type { Stmt, NetworkName, LogLevel, SendStmt } from '../ast.js';
 //   logging file <path> [<level>]
 //   wallet <name> <mnemonic...>
 //   send <amount> [NIGHT|<tokenId>] from <wallet> to <wallet-or-addr> [shielded] [as <name>]
+//   designate <wallet> [to <receiver>] [as <name>]
+//   dedesignate <wallet> [as <name>]
+//   deploy <managed-path> from <wallet> [witnesses <witnesses-path>] [as <name>]
+//   mint <amount> from <wallet> at <contract> [managed <path>] [unshielded] [as <name>]
+//   contract <address> [managed <path>]
 // ---------------------------------------------------------------------------
 
 const VALID_NETWORKS = new Set<string>(['mainnet', 'preprod', 'preview', 'undeployed']);
@@ -30,6 +35,13 @@ export function parseTextStmt(line: string): Stmt | null {
   const [cmd, ...rest] = tokens;
 
   switch (cmd) {
+    case 'comment': {
+      // comment <message text...>
+      if (rest.length === 0) throw new ParseError(`Usage: comment <message>`);
+      const stmt: CommentStmt = { kind: 'comment', message: rest.join(' ') };
+      return stmt;
+    }
+
     case 'inspect': {
       if (rest.length !== 1)
         throw new ParseError(`Usage: inspect <wallet>`);
@@ -93,38 +105,119 @@ export function parseTextStmt(line: string): Stmt | null {
 
     case 'send': {
       // send <amount> [NIGHT|<tokenId>] from <wallet> to <wallet-or-addr> [shielded] [as <name>]
-      // Canonical form: tokens = rest array after splitting on keywords
-      // Find 'from' and 'to' anchors
       const fromIdx = rest.indexOf('from');
       const toIdx   = rest.indexOf('to');
       if (fromIdx === -1 || toIdx === -1 || fromIdx >= toIdx)
         throw new ParseError(`Usage: send <amount> [NIGHT] from <wallet> to <wallet-or-addr> [shielded] [as <name>]`);
 
-      // Amount (+ optional token) before 'from'
       const amtParts = rest.slice(0, fromIdx);
-      if (amtParts.length === 0)
-        throw new ParseError(`send: amount is required`);
-      const amount = amtParts[0];
-      const token  = amtParts.length > 1 ? amtParts[1] : undefined;
+      if (amtParts.length === 0) throw new ParseError(`send: amount is required`);
+      const amount    = amtParts[0];
+      const tokenName = amtParts.length > 1 ? amtParts[1] : 'NIGHT';
 
-      const from      = rest[fromIdx + 1];
+      const from = rest[fromIdx + 1];
       if (!from) throw new ParseError(`send: wallet name required after "from"`);
 
-      // Everything after 'to' up to optional 'shielded' and 'as' keywords
-      const afterTo = rest.slice(toIdx + 1);
+      const afterTo     = rest.slice(toIdx + 1);
       const shieldedIdx = afterTo.indexOf('shielded');
       const asIdx       = afterTo.indexOf('as');
-      const toVal  = afterTo[0];
+      const toVal       = afterTo[0];
       if (!toVal) throw new ParseError(`send: recipient required after "to"`);
 
-      const stmt: SendStmt = { kind: 'send', from, to: toVal, amount };
-      if (token)                            stmt.token = token;
-      if (shieldedIdx !== -1)               stmt.type  = 'shielded';
+      const pool: Record<string, string> = { [tokenName]: amount };
+      const stmt: SendStmt = { kind: 'send', from, to: toVal };
+      if (shieldedIdx !== -1) stmt.shielded   = pool;
+      else                    stmt.unshielded  = pool;
       if (asIdx !== -1 && afterTo[asIdx + 1]) stmt.name = afterTo[asIdx + 1];
       return stmt;
     }
 
+    case 'designate': {
+      // designate <wallet> [to <receiver>] [as <name>]
+      if (rest.length === 0) throw new ParseError(`Usage: designate <wallet> [to <receiver>] [as <name>]`);
+      const wallet    = rest[0];
+      const toIdx2    = rest.indexOf('to');
+      const asIdx2    = rest.indexOf('as');
+      const stmt: DesignateStmt = { kind: 'designate', wallet };
+      if (toIdx2 !== -1 && rest[toIdx2 + 1]) stmt.receiver = rest[toIdx2 + 1];
+      if (asIdx2 !== -1 && rest[asIdx2 + 1]) stmt.name     = rest[asIdx2 + 1];
+      return stmt;
+    }
+
+    case 'dedesignate': {
+      // dedesignate <wallet> [as <name>]
+      if (rest.length === 0) throw new ParseError(`Usage: dedesignate <wallet> [as <name>]`);
+      const wallet = rest[0];
+      const asIdx3 = rest.indexOf('as');
+      const stmt: DedesignateStmt = { kind: 'dedesignate', wallet };
+      if (asIdx3 !== -1 && rest[asIdx3 + 1]) stmt.name = rest[asIdx3 + 1];
+      return stmt;
+    }
+
+    case 'deploy': {
+      // deploy <managed-path> from <wallet> [witnesses <witnesses-path>] [as <name>]
+      const fromIdx2 = rest.indexOf('from');
+      if (fromIdx2 === -1 || fromIdx2 === 0)
+        throw new ParseError(`Usage: deploy <managed-path> from <wallet> [witnesses <path>] [as <name>]`);
+      const managed = rest.slice(0, fromIdx2).join(' ');
+      const afterFrom = rest.slice(fromIdx2 + 1);
+      const witnessesIdx = afterFrom.indexOf('witnesses');
+      const asIdx4       = afterFrom.indexOf('as');
+      const wallet = afterFrom[0];
+      if (!wallet) throw new ParseError(`deploy: wallet name required after "from"`);
+      const stmt: DeployStmt = { kind: 'deploy', wallet, managed };
+      if (witnessesIdx !== -1 && afterFrom[witnessesIdx + 1]) stmt.witnesses = afterFrom[witnessesIdx + 1];
+      if (asIdx4 !== -1 && afterFrom[asIdx4 + 1]) stmt.name = afterFrom[asIdx4 + 1];
+      return stmt;
+    }
+
+    case 'mint': {
+      // mint <amount> from <wallet> at <contract> [managed <path>] [unshielded] [as <name>]
+      const fromIdx3 = rest.indexOf('from');
+      const atIdx    = rest.indexOf('at');
+      if (fromIdx3 === -1 || atIdx === -1 || fromIdx3 >= atIdx)
+        throw new ParseError(`Usage: mint <amount> from <wallet> at <contract> [managed <path>] [unshielded] [as <name>]`);
+      if (rest.length === 0) throw new ParseError(`mint: amount is required`);
+      const mintAmount = rest[0];
+      const mintWallet = rest[fromIdx3 + 1];
+      if (!mintWallet) throw new ParseError(`mint: wallet name required after "from"`);
+      const afterAt      = rest.slice(atIdx + 1);
+      const contract     = afterAt[0];
+      if (!contract) throw new ParseError(`mint: contract address required after "at"`);
+      const managedIdx   = afterAt.indexOf('managed');
+      const unshieldedIdx = afterAt.indexOf('unshielded');
+      const asIdx5        = afterAt.indexOf('as');
+      const managedPath    = managedIdx !== -1 ? afterAt[managedIdx + 1] : '';
+      if (!managedPath) throw new ParseError(`mint: "managed <path>" is required`);
+      const tokenIdx       = afterAt.indexOf('token');
+      const mintStmt: MintStmt = { kind: 'mint', wallet: mintWallet, contract, managed: managedPath, amount: mintAmount };
+      if (unshieldedIdx !== -1) mintStmt.pool      = 'unshielded';
+      if (asIdx5 !== -1 && afterAt[asIdx5 + 1])   mintStmt.name      = afterAt[asIdx5 + 1];
+      if (tokenIdx !== -1 && afterAt[tokenIdx + 1]) mintStmt.tokenName = afterAt[tokenIdx + 1];
+      return mintStmt;
+    }
+
+    case 'contract': {
+      // contract <address> [managed <path>]
+      if (rest.length === 0) throw new ParseError(`Usage: contract <address> [managed <path>]`);
+      const address    = rest[0];
+      const managedIdx2 = rest.indexOf('managed');
+      const stmt: ContractStmt = { kind: 'contract', address };
+      if (managedIdx2 !== -1 && rest[managedIdx2 + 1]) stmt.managed = rest[managedIdx2 + 1];
+      return stmt;
+    }
+
+    case 'sleep': {
+      // sleep <seconds>
+      if (rest.length !== 1) throw new ParseError(`Usage: sleep <seconds>`);
+      const secs = Number(rest[0]);
+      if (!Number.isFinite(secs) || secs < 0)
+        throw new ParseError(`sleep: seconds must be a non-negative number`);
+      const stmt: SleepStmt = { kind: 'sleep', seconds: secs };
+      return stmt;
+    }
+
     default:
-      throw new ParseError(`Unknown command "${cmd}". Commands: inspect, wait, config, logging, wallet, send`);
+      throw new ParseError(`Unknown command "${cmd}". Commands: inspect, wait, sleep, config, logging, wallet, send, designate, dedesignate, deploy, mint, contract`);
   }
 }

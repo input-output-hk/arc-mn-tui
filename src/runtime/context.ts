@@ -16,9 +16,13 @@ export interface TxResult {
 // ---------------------------------------------------------------------------
 
 export class ExecutionContext {
-  network: NetworkConfig = buildNetworkConfig('preprod');
-  wallets = new Map<string, WalletInstance>();
-  txs     = new Map<string, TxResult>();
+  network:   NetworkConfig = buildNetworkConfig('preprod');
+  wallets    = new Map<string, WalletInstance>();
+  txs        = new Map<string, TxResult>();
+  /** Named contract address bindings — set by deploy, read by mint. */
+  contracts  = new Map<string, string>();
+  /** Named token type ID bindings — set by mint (token-name:), read by send. */
+  tokens     = new Map<string, string>();
 
   setNetwork(name: NetworkName, overrides: { nodeUrl?: string; indexerUrl?: string; proofServerUrl?: string } = {}): void {
     this.network = buildNetworkConfig(name, overrides);
@@ -42,5 +46,23 @@ export class ExecutionContext {
     const tx = this.txs.get(name);
     if (!tx) throw new Error(`Unknown transaction: "${name}". Was it submitted with a send statement?`);
     return tx;
+  }
+
+  addContract(name: string, address: string): void {
+    this.contracts.set(name, address);
+  }
+
+  /** Resolve a contract: if the string matches a named binding, return the address; otherwise return as-is. */
+  resolveContract(nameOrAddress: string): string {
+    return this.contracts.get(nameOrAddress) ?? nameOrAddress;
+  }
+
+  addToken(name: string, tokenTypeId: string): void {
+    this.tokens.set(name, tokenTypeId);
+  }
+
+  /** Resolve a token name: checks token bindings first, then contract bindings, then returns as-is. */
+  resolveTokenId(name: string): string {
+    return this.tokens.get(name) ?? this.contracts.get(name) ?? name;
   }
 }

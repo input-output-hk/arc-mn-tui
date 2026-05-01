@@ -20,15 +20,14 @@ scenario:
     - inspect:
         wallet: mesonuktion
 
-    # Send 1 NIGHT (unshielded) from sender to receiver.
+    # Send 1.234 NIGHT (unshielded) from sender to receiver.
     # The result is bound as "tx1" for use in wait confirmed.
     - send:
         name: tx1
         from: minuit
         to: mesonuktion
-        amount: "1.234000"
-        token: NIGHT
-        type: unshielded
+        unshielded:
+          NIGHT: "1.234000"
 
     # Wait for the transaction to be included in a block.
     - wait:

@@ -37,19 +37,65 @@ export interface WalletStmt {
   };
 }
 
+export interface CommentStmt {
+  kind:    'comment';
+  message: string;
+}
+
 export interface InspectStmt {
   kind:   'inspect';
   wallet: string;
 }
 
 export interface SendStmt {
-  kind:    'send';
-  name?:   string;                     // optional binding; required for wait confirmed
-  from:    string;                     // wallet name
-  to:      string;                     // wallet name or bech32 address
-  amount:  string;                     // decimal string, e.g. "100.5" for NIGHT
-  token?:  string;                     // 'NIGHT' or hex token ID (default: NIGHT)
-  type?:   'shielded' | 'unshielded';  // default: unshielded
+  kind:        'send';
+  name?:       string;  // optional binding; required for wait confirmed
+  from:        string;  // wallet name
+  to:          string;  // wallet name or bech32 address
+  /** Tokens to send from the unshielded pool. Map from token name/ID to decimal amount. */
+  unshielded?: Record<string, string>;
+  /** Tokens to send from the shielded pool. Map from token name/ID to decimal amount. */
+  shielded?:   Record<string, string>;
+}
+
+export interface DesignateStmt {
+  kind:      'designate';
+  wallet:    string;
+  /** Where to direct DUST accrual: wallet name or bech32 dust address.
+   *  Defaults to the wallet's own dust address. */
+  receiver?: string;
+  name?:     string;  // optional binding for wait confirmed
+}
+
+export interface DedesignateStmt {
+  kind:   'dedesignate';
+  wallet: string;
+  name?:  string;
+}
+
+export interface DeployStmt {
+  kind:       'deploy';
+  wallet:     string;    // wallet for fee payment
+  managed:    string;    // path to managed/ directory (contract artifacts)
+  witnesses?: string;    // optional path to witnesses JS module
+  name?:      string;    // bind contract address as this name
+}
+
+export interface MintStmt {
+  kind:       'mint';
+  wallet:     string;    // wallet for fee payment
+  contract:   string;    // hex contract address or named deploy binding
+  managed:    string;    // path to managed/ directory (for ZK keys)
+  amount:     string;    // integer token amount (no decimals)
+  pool?:      'shielded' | 'unshielded';
+  name?:      string;    // bind txHash for wait confirmed
+  tokenName?: string;    // bind the resulting token type ID for use in send
+}
+
+export interface ContractStmt {
+  kind:     'contract';
+  address:  string;    // hex contract address
+  managed?: string;    // optional managed/ path for decoded ledger state
 }
 
 // wait conditions — extended as more are needed
@@ -62,13 +108,25 @@ export interface WaitStmt {
   condition: WaitCondition;
 }
 
+export interface SleepStmt {
+  kind:    'sleep';
+  seconds: number;
+}
+
 export type Stmt =
   | LoggingStmt
   | ConfigStmt
   | WalletStmt
+  | CommentStmt
   | InspectStmt
   | SendStmt
-  | WaitStmt;
+  | DesignateStmt
+  | DedesignateStmt
+  | DeployStmt
+  | MintStmt
+  | ContractStmt
+  | WaitStmt
+  | SleepStmt;
 
 // ---------------------------------------------------------------------------
 // Top-level scenario

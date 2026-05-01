@@ -1,0 +1,21 @@
+scenario:
+  name: query-contract-state
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ../networks/preprod.yaml
+
+    # Query the public ledger state of a deployed contract.
+    # Replace <CONTRACT_ADDRESS> with the hex contract address.
+    #
+    # With a managed/ path the state is decoded via the contract's ledger()
+    # function and printed as human-readable YAML.
+    - contract:
+        address: <CONTRACT_ADDRESS>
+        managed: ./contracts/managed/fungible-token
+
+    # Without managed/, the raw state bytes are printed as hex.
+    # - contract:
+    #     address: <CONTRACT_ADDRESS>
