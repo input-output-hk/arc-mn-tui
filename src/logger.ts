@@ -86,10 +86,21 @@ class Logger {
 
   configure(cfg: LoggerConfig): void {
     if (cfg.consoleLevel) this.consoleLevel = cfg.consoleLevel;
+    if (cfg.fileLevel)    this.fileLevel    = cfg.fileLevel;
     if (cfg.file) {
-      this.fileLevel = cfg.fileLevel ?? cfg.consoleLevel ?? this.consoleLevel;
-      fs.mkdirSync(path.dirname(path.resolve(cfg.file)), { recursive: true });
-      this.fileStream = fs.createWriteStream(path.resolve(cfg.file), { flags: 'a' });
+      try {
+        this.fileLevel = cfg.fileLevel ?? cfg.consoleLevel ?? this.consoleLevel;
+        fs.mkdirSync(path.dirname(path.resolve(cfg.file)), { recursive: true });
+        const stream = fs.createWriteStream(path.resolve(cfg.file), { flags: 'a' });
+        stream.on('error', (err) => {
+          process.stderr.write(`[logger] log file write error: ${err.message}\n`);
+        });
+        this.fileStream = stream;
+      } catch (e) {
+        process.stderr.write(
+          `[logger] failed to open log file "${cfg.file}": ${e instanceof Error ? e.message : String(e)}\n`,
+        );
+      }
     }
   }
 

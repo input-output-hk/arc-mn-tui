@@ -402,24 +402,34 @@ export async function startAndSync(
   });
 
   // Wait for first synced emission, logging intermediate states at TRACE.
+  // If the observable errors, stop the facade to avoid leaking WebSocket connections.
   let emissionCount = 0;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const state = await Rx.firstValueFrom(
+  let state: any;
+  try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (facade.state() as Rx.Observable<any>).pipe(
-      Rx.tap((s: any) => {
-        emissionCount++;
-        logger.trace(`wallet "${instance.name}": state #${emissionCount}`, {
-          synced:     s.isSynced,
-          shielded:   formatNight(s.shielded.balances as Record<string, bigint>),
-          unshielded: formatNight(s.unshielded.balances as Record<string, bigint>),
-          dust:       String(s.dust.balance(new Date()) as bigint),
-        });
-      }),
+    state = await Rx.firstValueFrom(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      Rx.filter((s: any) => s.isSynced === true),
-    ),
-  );
+      (facade.state() as Rx.Observable<any>).pipe(
+        Rx.tap((s: any) => {
+          emissionCount++;
+          logger.trace(`wallet "${instance.name}": state #${emissionCount}`, {
+            synced:     s.isSynced,
+            shielded:   formatNight(s.shielded.balances as Record<string, bigint>),
+            unshielded: formatNight(s.unshielded.balances as Record<string, bigint>),
+            dust:       String(s.dust.balance(new Date()) as bigint),
+          });
+        }),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        Rx.filter((s: any) => s.isSynced === true),
+      ),
+    );
+  } catch (e) {
+    logger.error(`wallet "${instance.name}": sync failed`, { error: e instanceof Error ? e.message : String(e) });
+    try { await (instance.facade as any).stop(); } catch { /* ignore */ }
+    instance.facade = null;
+    throw e;
+  }
 
   instance.synced   = true;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -939,7 +949,11 @@ export async function mintShieldedTokens(
     TX_RETRY_ATTEMPTS, TX_RETRY_DELAY_MS,
     `mint shielded from ${cleanAddr}`,
   );
-  const txHash      = result.public.txHash as string;
+  // result.public spreads watchForTxData's return value, which contains both
+  // txId (33-byte TransactionIdentifier, the value returned by facade.submitTransaction)
+  // and txHash (32-byte hash from the indexer's GraphQL response).
+  // We always use txId so the value is consistent with what sendTokens/designate/dedesignate store.
+  const txHash      = result.public.txId as string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const tokenType   = (result.private.newCoins[0] as any)?.type as string ?? '';
 
@@ -1012,7 +1026,8 @@ export async function mintUnshieldedTokens(
     TX_RETRY_ATTEMPTS, TX_RETRY_DELAY_MS,
     `mint unshielded from ${cleanAddr}`,
   );
-  const txHash      = result.public.txHash as string;
+  // Use txId (33-byte TransactionIdentifier) for consistency with other operations.
+  const txHash      = result.public.txId as string;
 
   logger.info(`mint: minted ${amount} unshielded tokens`, { txHash, contract: cleanAddr, recipient: unshieldedAddr });
   return txHash;
@@ -1059,8 +1074,22 @@ export async function queryContractState(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return serializeContractState((mod.ledger as any)(contractState.data));
   } else {
-    const raw = contractState?.data as Uint8Array | undefined;
-    return serializeContractState(raw ? { raw_bytes: '0x' + Buffer.from(raw).toString('hex') } : null);
+    // contractState is a WASM ContractState; .data is a WASM ChargedState.
+    // Both expose a toString() that serialises to JSON internally.  The WASM
+    // call is inside the try so opaque WASM exceptions get a useful message.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const charged = (contractState as any)?.data;
+    if (!charged) return null;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const text: string = typeof (charged as any).toString === 'function'
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ? (charged as any).toString()
+        : JSON.stringify(charged);
+      return JSON.parse(text);
+    } catch (e) {
+      throw new Error(`contract: failed to serialise raw state: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 }
 
@@ -1095,11 +1124,9 @@ export async function waitForConfirmation(
   while (Date.now() < deadline) {
     pollCount++;
     try {
-      // facade.submitTransaction() returns a 33-byte identifier (66 hex chars).
-      // callTx.mint/deploy return a 32-byte hash (64 hex chars).  Pick the right field.
-      const offset = txHash.replace(/^0x/, '').length === 66
-        ? { identifier: txHash }
-        : { hash:       txHash };
+      // All stored txHashes are 33-byte TransactionIdentifiers from facade.submitTransaction().
+      // Query with { identifier } accordingly.
+      const offset = { identifier: txHash };
       const body = JSON.stringify({ query: TX_CONFIRM_QUERY, variables: { offset } });
       const resp = await fetch(indexerUrl, {
         method:  'POST',

@@ -75,3 +75,61 @@ cp "$SRC-shielded.state"   "$DST/shielded.dat"
 cp "$SRC-unshielded.state" "$DST/unshielded.dat"
 cp "$SRC-dust.state"       "$DST/dust.dat"
 ```
+
+---
+
+## 2026-05-01: `wait confirmed` hangs for mint transactions
+
+**Problem**: `wait confirmed` polled indefinitely for a txHash returned by `callTx.mint()`, even though the Midnight Explorer showed the transaction confirmed immediately.
+
+**Root cause**: `facade.submitTransaction()` returns a 33-byte identifier (66 hex chars), which maps to GraphQL field `{ identifier: txHash }`. But `callTx.mint()` (and `callTx.*` in general) returns a 32-byte hash (64 hex chars), which must be queried with `{ hash: txHash }`. We were always using `{ identifier: ... }`, so the GraphQL query never matched mint transactions.
+
+**Resolution**: Auto-detect hash format by checking hex length:
+```typescript
+const offset = txHash.replace(/^0x/, '').length === 66
+  ? { identifier: txHash }
+  : { hash: txHash };
+```
+
+**Implication**: Any new transaction-producing operation must be checked: does it come from `facade.submitTransaction()` (33-byte identifier) or from `callTx.*` (32-byte hash)?
+
+---
+
+## 2026-05-01: Contract raw state — ChargedState is an opaque WASM object
+
+**Problem**: Querying contract state without a `managed:` path (raw mode) threw `TypeError: The first argument must be of type string or an instance of Buffer... Received an instance of ChargedState`. A subsequent attempt using `Buffer.from(state.serialize())` still failed (no `serialize()` on `ChargedState`). Passing the object to the recursive `serializeContractState()` helper printed only `{ __wbg_ptr: 1250824 }`.
+
+**Root cause**: `ChargedState` and `ContractState` are WASM-bindgen objects from `@midnight-ntwrk/ledger-v8` / `@midnight-ntwrk/onchain-runtime-v3`. Their only enumerable JS property is `__wbg_ptr` (a WASM heap pointer). They do not implement `Symbol.iterator` or expose their fields as JS properties.
+
+**Resolution**: Both classes expose a `.toString()` method that serialises the internal WASM state to a JSON string. For the raw case, call `contractState.data.toString()` (where `.data` is the `ChargedState`) and `JSON.parse` the result. The managed case is unaffected — it calls the compiled contract's `ledger()` function which accepts the `ChargedState` directly via WASM.
+
+**How to discover**: Inspect the WASM-bindgen JS wrapper at `node_modules/@midnight-ntwrk/onchain-runtime-v3/midnight_onchain_runtime_wasm_bg.js`. Every WASM class lists its methods explicitly; `serialize()` is on `ContractState` (returns `any`), `toString()` is on both `ContractState` and `ChargedState`.
+
+---
+
+## 2026-05-01: Intermittent "Transaction submission error"
+
+**Problem**: Occasional `Transaction submission error` during `deploy` or `mint`, apparently not reproducible on retry.
+
+**Context**: Failures were observed while using the official Midnight preprod services (indexer, relay, proof server), which may have been under load at the time. They did not recur when using a local node.
+
+**Resolution**: Wrapped `deployContract()` and `callTx.mint*()` calls in a `withRetry` helper (2 attempts, 10-second delay). One retry is sufficient for the observed transient failures.
+
+**Implication**: Any new network-touching operation should be evaluated for whether it warrants retry wrapping.
+
+---
+
+## 2026-05-01: `callTx.*` results contain two distinct hash fields — always use `txId`
+
+**Problem**: `callTx.mint()` (and other `callTx.*` operations) return a result whose `public` object spreads the return value of `watchForTxData`. That object contains **two different hash fields**:
+
+- `txId` — the 33-byte `TransactionIdentifier` (66 hex chars) originally returned by `facade.submitTransaction()` inside the SDK
+- `txHash` — the 32-byte `transaction.hash` (64 hex chars) from the indexer's GraphQL `transactions` response
+
+We were reading `result.public.txHash` (32 bytes) for mint operations, while `sendTokens`, `designateForDust`, and `dedesignateFromDust` all store the 33-byte identifier from `facade.submitTransaction()` directly. This inconsistency required a fragile length-sniffing workaround in `waitForConfirmation`.
+
+**Resolution**: Always read `result.public.txId` from `callTx.*` results. Every hash stored in `ExecutionContext.txs` is now a uniform 33-byte `TransactionIdentifier`, and `waitForConfirmation` unconditionally queries with `{ identifier: txHash }`.
+
+**How to verify**: Inspect `node_modules/@midnight-ntwrk/midnight-js-indexer-public-data-provider/dist/index.cjs`, function `watchForTxData`. The returned object explicitly includes both `txId` (passed in as the argument) and `txHash: transaction.hash` (read from the GraphQL result).
+
+**Rule**: When consuming a `callTx.*` or `deployContract` result, use `.public.txId` for any purpose that requires querying the indexer (e.g. `wait confirmed`). The `.public.txHash` field is a 32-byte block-level hash only useful for cross-referencing with block explorers.

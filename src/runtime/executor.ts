@@ -57,16 +57,26 @@ function executeLogging(stmt: LoggingStmt): void {
 
 function executeConfig(stmt: ConfigStmt, ctx: ExecutionContext): void {
   if (stmt.network) {
+    // Switching network resets to that network's defaults, then applies any
+    // accompanying URL overrides in the same statement.
     ctx.setNetwork(stmt.network, {
       nodeUrl:        stmt.nodeUrl,
       indexerUrl:     stmt.indexerUrl,
       proofServerUrl: stmt.proofServerUrl,
     });
-    logger.info(`config: network=${ctx.network.name}`, {
-      indexer: ctx.network.indexerUrl,
-      relay:   ctx.network.nodeUrl,
-    });
+  } else if (stmt.nodeUrl || stmt.indexerUrl || stmt.proofServerUrl) {
+    // URL-only override: patch the current network config without resetting
+    // the other URLs to their defaults.
+    if (stmt.nodeUrl)        ctx.network = { ...ctx.network, nodeUrl:        stmt.nodeUrl };
+    if (stmt.indexerUrl)     ctx.network = { ...ctx.network, indexerUrl:     stmt.indexerUrl };
+    if (stmt.proofServerUrl) ctx.network = { ...ctx.network, proofServerUrl: stmt.proofServerUrl };
+  } else {
+    return;
   }
+  logger.info(`config: network=${ctx.network.name}`, {
+    indexer: ctx.network.indexerUrl,
+    relay:   ctx.network.nodeUrl,
+  });
 }
 
 // ---------------------------------------------------------------------------

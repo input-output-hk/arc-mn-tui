@@ -6,7 +6,7 @@ scenario:
         file: scenario.jsonl
         fileLevel: debug
     - import: ../local/secrets.yaml
-    - import: ../networks/preprod.yaml
+    - import: ../local/preprod.yaml
 
     # Sync the wallets before querying.
     - wait:

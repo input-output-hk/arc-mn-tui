@@ -390,3 +390,53 @@ Text syntax supported in the REPL:
 ### Process Exit
 
 The WalletFacade holds open WebSocket subscriptions that keep the Node.js event loop alive indefinitely. `process.exit(0)` is called explicitly after a scenario completes or the REPL exits.
+
+---
+
+## Implementation Phase 2: Contract Operations, Logging, and DSL Extensions
+
+### Contract Operations
+
+Three new statement types were added: `deploy`, `mint`, and `contract`.
+
+**`deploy`**: Deploys a compiled Compact contract from its `managed/` directory (containing `contract/index.js` and ZK keys). Takes an optional `witnesses:` path pointing to a JS module that exports a factory function `(walletProvider) => witnessesObject`. If omitted, `CompiledContract.withVacantWitnesses` is used. Binds the resulting contract address under an optional `name:` for use in subsequent `mint` or `contract` statements.
+
+**`mint`**: Mints fungible tokens via a deployed contract. Supports `pool: shielded` (default) and `pool: unshielded`. The shielded path returns a token type ID (`result.private.newCoins[0].type`) that differs from the contract address; this is bound via the optional `token-name:` field and stored in a separate `tokens` map in `ExecutionContext`. The unshielded path uses the contract address as the token type ID directly.
+
+**`contract`**: Queries the public ledger state of a deployed contract. With `managed:` path, the state is decoded via the compiled contract's `ledger()` function (which accepts a `ChargedState` WASM object). Without `managed:`, `contractState.data.toString()` produces a JSON string that is parsed and returned as a structured object.
+
+All three operations wrap their core SDK calls in a `withRetry` helper (2 attempts, 10-second delay) to handle transient submission errors.
+
+### Provider Assembly
+
+Contract operations require a `walletProvider` adapter (for `deployContract`/`findDeployedContract`) and a full `providers` bundle (private state, public data, ZK config, proof server). These are assembled in `buildWalletProvider()` and `buildContractProviders()` in `wallet.ts`. Key detail: `balanceTx` must call `signTransactionIntents` on both the base and balancing transactions before finalising (ported from arc-mn-tui).
+
+### Token and Contract Bindings in ExecutionContext
+
+`ExecutionContext` was extended with two new maps:
+- `contracts: Map<string, string>` — set by `deploy` (`name:`), read by `mint` and `contract`
+- `tokens: Map<string, string>` — set by `mint` (`token-name:`), read by `send`
+
+`resolveTokenId(name)` checks `tokens` first, then `contracts`, then returns the string as-is (allowing raw hex token IDs). This means a token bound via `token-name:` can be used directly in a `send` statement's shielded/unshielded pool map.
+
+### YAML Log Format
+
+Console log output was changed from inline JSON to indented YAML blocks. The `safeYaml()` function in `logger.ts` uses `js-yaml`'s `dump()` with `lineWidth: -1` (no line wrapping). The JSONL file output is unchanged. BigInt, Uint8Array, Map, and Set values are converted to serialisable forms before YAML rendering.
+
+### New DSL Statements
+
+**`comment`**: Emits a message to the log at INFO level. Useful for annotating scenario output. YAML: `- comment: "message"`. Text: `comment <message...>`.
+
+**`sleep`**: Pauses execution for a given number of seconds. Accepts fractional values. YAML: `- sleep: 30`. Text: `sleep 30`. Logs `sleep: waiting Ns` at INFO.
+
+### `inspect` DUST Generating UTXO Count
+
+The `inspect` output now includes `DUST_generating_utxos`: the count of unshielded NIGHT UTXOs with `meta.registeredForDustGeneration === true` in the synced facade state. This is populated in both `startAndSync` and `refreshSync`. A non-zero count means DUST is accruing; zero means the wallet is not designated (or has no NIGHT UTXOs).
+
+### `designate` / `dedesignate` Examples
+
+`examples/designate.yaml` demonstrates the full deregister-then-reregister cycle, using `inspect` before and after each operation to observe the DUST balance and `DUST_generating_utxos` count. The optional `to: <wallet>` field on `designate` is shown commented out.
+
+### Hash Format Detection in `waitForConfirmation`
+
+The indexer's GraphQL `transactions` query accepts two offset variants: `{ identifier: ... }` (33-byte SDK identifier, 66 hex chars) for transactions submitted via `facade.submitTransaction()`, and `{ hash: ... }` (32-byte hash, 64 hex chars) for transactions from `callTx.*`. The format is detected by checking `txHash.replace(/^0x/, '').length === 66`.
