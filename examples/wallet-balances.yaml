@@ -5,8 +5,8 @@ scenario:
         consoleLevel: debug
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets.yaml
-    - import: ../local/preprod.yaml
+    - import: ../local/secrets/minuit.yaml
+    - import: ../local/networks/preprod.yaml
     - wait:
         synced: minuit
     - inspect:

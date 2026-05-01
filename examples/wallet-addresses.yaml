@@ -1,7 +1,8 @@
 scenario:
   name: wallet-addresses
   steps:
-    - import: ../local/secrets.yaml
+    - import: ../local/secrets/minuit.yaml
+    - import: ../local/secrets/majjhimayāma.yaml
     - config:
         network: preprod
     - inspect:

@@ -5,8 +5,8 @@ scenario:
         consoleLevel: info
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets.yaml
-    - import: ../local/preprod.yaml
+    - import: ../local/secrets/minuit.yaml
+    - import: ../local/networks/preprod.yaml
 
     # Sync the deploying wallet.
     - wait:
