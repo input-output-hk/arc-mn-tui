@@ -9,29 +9,34 @@ scenario:
     - import: ../local/secrets/mesonuktion.yaml
     - import: ../local/networks/preprod.yaml
 
-    # Inspect starting balances.
+    # Seed minuit with 1 NIGHT from mesonuktion so there is always something
+    # to sweep. This makes the example repeatable: each run costs two transaction
+    # fees (send + sweep), not the swept amount.
+    - wait:
+        synced: mesonuktion
+    - send:
+        name: seed
+        from: mesonuktion
+        to: minuit
+        unshielded:
+          NIGHT: "1"
+    - wait:
+        confirmed: seed
+
+    # Sweep all tokens from minuit back to mesonuktion.
+    # Unshielded NIGHT is sent minus ~0.01 NIGHT to cover the sweep fee.
     - wait:
         synced: minuit
     - inspect:
         wallet: minuit
-
-    # Sweep all shielded and unshielded tokens from minuit to mesonuktion.
-    #
-    # Behaviour:
-    #   - Shielded tokens: sent in full (fees paid in DUST).
-    #   - Unshielded NIGHT: sent minus ~0.01 NIGHT fee buffer.
-    #   - Unshielded other tokens: sent in full.
-    #   - If the source wallet has no tokens, a log message is emitted and
-    #     the step succeeds without submitting a transaction.
     - sweep:
         from: minuit
         to: mesonuktion
         name: sweep1
-
     - wait:
         confirmed: sweep1
 
-    # Re-sync and inspect to verify the sweep.
+    # Inspect to confirm minuit is drained (only the fee buffer remains).
     - wait:
         synced: minuit
     - inspect:
