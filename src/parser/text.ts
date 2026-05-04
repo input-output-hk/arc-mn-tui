@@ -1,4 +1,4 @@
-import type { Stmt, NetworkName, LogLevel, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt } from '../ast.js';
+import type { Stmt, NetworkName, LogLevel, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, TxInfoStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // Line-oriented text syntax → Stmt
@@ -53,7 +53,10 @@ export function parseTextStmt(line: string): Stmt | null {
         return { kind: 'wait', condition: { type: 'synced', wallet: rest[1] } };
       if (rest.length === 2 && rest[0] === 'confirmed')
         return { kind: 'wait', condition: { type: 'confirmed', tx: rest[1] } };
-      throw new ParseError(`Usage: wait synced <wallet>  OR  wait confirmed <tx-name>`);
+      // wait dust <wallet> gte <amount>
+      if (rest.length === 4 && rest[0] === 'dust' && rest[2] === 'gte')
+        return { kind: 'wait', condition: { type: 'dust-gte', wallet: rest[1], amount: rest[3] } };
+      throw new ParseError(`Usage: wait synced <wallet>  |  wait confirmed <tx-name>  |  wait dust <wallet> gte <amount>`);
     }
 
     case 'config': {
@@ -217,7 +220,70 @@ export function parseTextStmt(line: string): Stmt | null {
       return stmt;
     }
 
+    case 'chain-tip': {
+      return { kind: 'chain-tip' };
+    }
+
+    case 'new-wallet': {
+      // new-wallet <name>
+      if (rest.length !== 1) throw new ParseError(`Usage: new-wallet <name>`);
+      const stmt: NewWalletStmt = { kind: 'new-wallet', name: rest[0] };
+      return stmt;
+    }
+
+    case 'sweep': {
+      // sweep from <wallet> to <wallet-or-addr> [as <name>]
+      const fromIdx = rest.indexOf('from');
+      const toIdx   = rest.indexOf('to');
+      if (fromIdx === -1 || toIdx === -1 || fromIdx >= toIdx)
+        throw new ParseError(`Usage: sweep from <wallet> to <wallet-or-addr> [as <name>]`);
+      const from    = rest[fromIdx + 1];
+      const afterTo = rest.slice(toIdx + 1);
+      const asIdx   = afterTo.indexOf('as');
+      const to      = afterTo[0];
+      if (!from) throw new ParseError(`sweep: wallet name required after "from"`);
+      if (!to)   throw new ParseError(`sweep: destination required after "to"`);
+      const stmt: SweepStmt = { kind: 'sweep', from, to };
+      if (asIdx !== -1 && afterTo[asIdx + 1]) stmt.name = afterTo[asIdx + 1];
+      return stmt;
+    }
+
+    case 'tx-info': {
+      // tx-info <tx-name-or-hash>
+      if (rest.length !== 1) throw new ParseError(`Usage: tx-info <tx-name-or-hash>`);
+      const stmt: TxInfoStmt = { kind: 'tx-info', tx: rest[0] };
+      return stmt;
+    }
+
+    case 'inspect-contract': {
+      // inspect-contract <managed-path>
+      if (rest.length === 0) throw new ParseError(`Usage: inspect-contract <managed-path>`);
+      const stmt: InspectContractStmt = { kind: 'inspect-contract', managed: rest.join(' ') };
+      return stmt;
+    }
+
+    case 'graphql': {
+      // graphql "<query>" [as <name>]
+      // The query must be a quoted string (single or double quotes) since it
+      // typically contains spaces. Variables are not supported in text syntax;
+      // use YAML for complex queries.
+      if (rest.length === 0) throw new ParseError(`Usage: graphql "<query>" [as <name>]`);
+      const raw = rest.join(' ');
+      const asIdx = raw.lastIndexOf(' as ');
+      let queryPart = asIdx !== -1 ? raw.slice(0, asIdx).trim() : raw.trim();
+      const namePart = asIdx !== -1 ? raw.slice(asIdx + 4).trim() : undefined;
+      // Strip surrounding quotes if present.
+      if ((queryPart.startsWith('"') && queryPart.endsWith('"')) ||
+          (queryPart.startsWith("'") && queryPart.endsWith("'"))) {
+        queryPart = queryPart.slice(1, -1);
+      }
+      if (!queryPart) throw new ParseError(`graphql: query string is empty`);
+      const stmt: GraphqlStmt = { kind: 'graphql', query: queryPart };
+      if (namePart) stmt.name = namePart;
+      return stmt;
+    }
+
     default:
-      throw new ParseError(`Unknown command "${cmd}". Commands: inspect, wait, sleep, config, logging, wallet, send, designate, dedesignate, deploy, mint, contract`);
+      throw new ParseError(`Unknown command "${cmd}". Commands: inspect, wait, sleep, config, logging, wallet, send, designate, dedesignate, deploy, mint, contract, chain-tip, new-wallet, sweep, tx-info, inspect-contract`);
   }
 }

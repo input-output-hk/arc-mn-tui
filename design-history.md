@@ -393,6 +393,18 @@ The WalletFacade holds open WebSocket subscriptions that keep the Node.js event 
 
 ---
 
+## Faucet Primitive — Removed
+
+The initial design included a `faucet` primitive for funding wallets from a known funded seed loaded via `--secrets`. This has been removed for the following reasons:
+
+1. **Not needed in practice**: The primary use case (on-chain contract testing) always starts from pre-funded wallets loaded via `import:` / `wallet:` statements. A faucet round-trip adds latency and introduces a dependency on a faucet wallet with adequate balance.
+2. **Implementable as a `send`**: Any scenario that previously needed `faucet -> bob amount=500 NIGHT` can be expressed as `send: { from: faucet, to: bob, unshielded: { NIGHT: "500" } }`, where `faucet` is a named wallet loaded from secrets. This is more explicit and follows the same pattern as all other transfers.
+3. **Simpler design**: Removing it eliminates the `--secrets` CLI flag, the faucet wallet management code, and the special-case parsing.
+
+The `drain` primitive (sweeping funds back to a faucet at cleanup) is replaced by `sweep:`, which sends all available tokens from a wallet to a specified destination.
+
+---
+
 ## Implementation Phase 2: Contract Operations, Logging, and DSL Extensions
 
 ### Contract Operations
@@ -440,3 +452,108 @@ The `inspect` output now includes `DUST_generating_utxos`: the count of unshield
 ### Hash Format Detection in `waitForConfirmation`
 
 The indexer's GraphQL `transactions` query accepts two offset variants: `{ identifier: ... }` (33-byte SDK identifier, 66 hex chars) for transactions submitted via `facade.submitTransaction()`, and `{ hash: ... }` (32-byte hash, 64 hex chars) for transactions from `callTx.*`. The format is detected by checking `txHash.replace(/^0x/, '').length === 66`.
+
+### Implicit Wallet Auto-Sync
+
+**Problem**: Scenarios previously required an explicit `wait: { synced: <wallet> }` step before every transaction operation (`send`, `designate`, `dedesignate`, `deploy`, `mint`). This was verbose boilerplate — the only reason to sync first was to initialise the `WalletFacade`, which the operation itself could do.
+
+**Decision**: When a transaction function detects that `instance.facade === null` (facade never initialised), it automatically calls `startAndSync()` before proceeding. The four affected functions are `sendTokens`, `designateForDust`, `dedesignateFromDust`, and `buildWalletProvider` (used by `deploy`/`mint`/`sweep`).
+
+**What this means for scenarios**:
+- Explicit `wait: { synced: <wallet> }` before a transaction is no longer required.
+- `wait: { synced: <wallet> }` **before `inspect:`** is still required because `inspect` reads `instance.balances`, which is only populated by a sync. Auto-sync inside `inspect` itself was not added because the inspect result would be stale immediately for long-running scenarios.
+- `wait: { synced: <wallet> }` is still useful as an explicit re-sync: if a wallet's `facade` is already running (from a previous auto-sync or explicit sync), a second `wait synced` call triggers `refreshSync()` to pull the latest balances.
+
+**Rule of thumb**: Use `wait synced:` explicitly when you need fresh balances for display (`inspect`) or when you want to assert the wallet is caught up before a balance-sensitive decision. Omit it before pure transaction submissions — the runtime will sync on demand.
+
+---
+
+## Implementation Phase 3: Utility Commands and Negative Testing
+
+### New Statement Types
+
+**`chain-tip`**: Queries the indexer's `blockchainState { height }` endpoint via a raw GraphQL POST and logs the current block height. Requires no wallet or signing. YAML: `- chain-tip: ~`. Text: `chain-tip`.
+
+**`new-wallet`**: Generates a random 24-word BIP39 mnemonic via `bip39.generateMnemonic(256)`, calls `deriveKeys()` to produce a `WalletInstance`, and registers it in the context. The seed phrase is logged at INFO level — the user must save it. YAML: `- new-wallet: { name: alice }`. Text: `new-wallet alice`.
+
+**`sweep`**: Sends all available token balances from a source wallet to a destination. Shielded tokens are sent in full (fees in DUST). Unshielded NIGHT is sent minus a 0.01 NIGHT (10 000 raw-unit) fee buffer to prevent the transaction from failing due to insufficient fee funds. Unshielded non-NIGHT tokens are sent in full. If no tokens are available, the statement succeeds silently. YAML: `- sweep: { from, to, name? }`. Text: `sweep from <w> to <dest> [as <name>]`.
+
+**`tx-info`**: Queries the indexer for a transaction by named binding or raw hex hash and logs the block height and status. Uses the same `transactions(offset: { identifier: ... })` query as `waitForConfirmation`. YAML: `- tx-info: { tx }`. Text: `tx-info <tx-name-or-hash>`.
+
+**`expect-fail`**: Wraps a single inner statement and asserts that it throws. If the inner statement succeeds, `expect-fail` itself throws — failing the scenario. An optional `message:` field requires the error message to contain a given fragment (case-insensitive). Enables negative testing without special test runners. YAML: `- expect-fail: { <inner-step-key>: { ... } }`. No text syntax (uses a comment form in the REPL converter).
+
+**`inspect-contract`**: Loads a compiled Compact contract from its `managed/` directory and logs the entry points (from `Contract.prototype`), ZK key files (`.zkir`, `.key`, `.vk`), and whether a `ledger()` decoder is exported. Requires no wallet or network. YAML: `- inspect-contract: { managed }`. Text: `inspect-contract <managed-path>`.
+
+### YAML-to-REPL Converter
+
+`src/tools/yaml-to-repl.ts` exports `scenarioToRepl(scenario: Scenario): string`. Each statement type is mapped to its one-line text-syntax equivalent. Statements with no text equivalent (e.g. `expect-fail`) are emitted as `#` comment lines. Invoked via the CLI flag `--to-repl <file.yaml>`.
+
+### `sweep` Fee Buffer Rationale
+
+The 0.01 NIGHT buffer for unshielded NIGHT was chosen as a safe default: current Midnight testnet unshielded transfer fees are well below this value. The correct fee depends on transaction complexity and ledger parameters and cannot be precisely estimated without a dry run. Users who need a precise sweep should use a manual `send:` instead.
+
+---
+
+## Implementation Phase 4: DUST Balance Polling and GraphQL Command
+
+### `wait dust gte` — Poll for DUST Balance
+
+**Problem**: DUST accrues passively at a rate determined by the number of designated NIGHT UTXOs, the block time, and the chain's fee parameters. A scenario that relies on DUST for fees (e.g. shielded sends) may need to wait until a wallet has accumulated enough DUST before proceeding. Without this command, the user had to use `sleep:` with a rough estimate, or manually check balances.
+
+**Command**: `wait: { dust: { wallet: <name>, gte: <amount> } }`
+Text syntax: `wait dust <wallet> gte <amount>`
+
+**Amount format**: Decimal string with 15 implied decimal places — the same encoding as the DUST balance displayed by `inspect:`. Example: `"0.001"` = 10^12 raw DUST units.
+
+**Implementation**: `waitForDustBalance(instance, network, threshold, timeoutMs)` in `src/runtime/wallet.ts`. If the wallet has no active facade, `startAndSync` is called first. The function then subscribes to `facade.state()` via an RxJS observable and filters for `isSynced=true` states where `dust.balance(new Date()) >= threshold`. `Rx.firstValueFrom` with `Rx.timeout(timeoutMs)` (default 10 minutes) drives the poll — the facade naturally emits on each new block (~20 s on preprod), so no explicit sleep loop is needed. When the threshold is met, `instance.balances` is updated so subsequent statements see fresh values.
+
+**Timeout**: Defaults to 10 minutes. If the threshold is not reached within the timeout window, `Rx.timeout` throws a `TimeoutError`. The scenario stops at that point; users should either increase the wait time via a `sleep:` before this statement or reduce the threshold.
+
+---
+
+## Contract Call Design Sketch
+
+The `call` statement is the planned mechanism for invoking arbitrary Compact contract entry points. It generalises the existing `mint` statement to any method name with any argument list.
+
+### Proposed YAML syntax
+
+```yaml
+- call:
+    wallet: alice                                  # fee payer
+    contract: ft                                   # named deploy binding or hex address
+    managed: ./contracts/managed/fungible-token    # for ZK keys + contract/index.js
+    witnesses: ./contracts/witness-provider/ft.js  # optional, same as deploy
+    method: transfer                               # entry point name
+    args:                                          # positional args as YAML values
+      - "0xdeadbeef..."                            # Bytes<32> — hex string
+      - 1000000                                    # integer
+    name: call1                                    # optional binding for wait confirmed
+    token-name: ft-token                           # optional — binds result.private.newCoins[0].type
+```
+
+### Argument encoding
+
+YAML values are coerced to Compact types by convention:
+
+| YAML type | Compact type | Rule |
+|---|---|---|
+| Integer / quoted integer | `Field` / `Uint<N>` | Pass as `BigInt(value)` |
+| Hex string `"0x..."` or 64-hex chars | `Bytes<32>` | Decode with `Buffer.from(hex, 'hex')` → `Uint8Array` |
+| Boolean | `Boolean` | Pass as-is |
+| Array | Tuple / vector | Recurse |
+
+Compact's WASM layer performs runtime type checking; the DSL does best-effort coercion from YAML strings.
+
+### Return value binding
+
+`callTx.<method>()` returns `{ public: { txId, txHash, ... }, private: { ... } }`. The existing `name:` binding stores `txId` in `ctx.txs`. The `token-name:` binding stores `result.private.newCoins[0].type` in `ctx.tokens` (same as `mint`). Other private return fields are logged but not bound.
+
+### Implementation path
+
+`call` is a strict generalisation of `mint`. The implementation would:
+1. Call `buildWalletProvider` and `findDeployedContract` (same as `mint`).
+2. Dynamically invoke `contract.callTx[method](...args)`.
+3. Store `result.public.txId` and optionally `result.private.newCoins[0].type`.
+4. Wrap in `withRetry`.
+
+The main open question is argument encoding: should the DSL enforce types using pre-generated contract metadata (a separate `inspect-contract` output), or do best-effort coercion at runtime? The current design favours runtime coercion for simplicity, with a path to metadata-driven validation later.

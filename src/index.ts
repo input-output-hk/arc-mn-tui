@@ -3,20 +3,53 @@ import * as path from 'node:path';
 import { parseYamlScenario } from './parser/yaml.js';
 import { executeScenario }   from './runtime/executor.js';
 import { startRepl }         from './repl.js';
+import { scenarioToRepl }    from './tools/yaml-to-repl.js';
 import { logger }            from './logger.js';
 
 // ---------------------------------------------------------------------------
 // CLI entry point
 //
 // Usage:
-//   tsx src/index.ts <scenario.yaml>
-//   node dist/index.js <scenario.yaml>
+//   tsx src/index.ts                       # start interactive REPL
+//   tsx src/index.ts <scenario.yaml>       # run a scenario file
+//   tsx src/index.ts --to-repl <file.yaml> # convert YAML scenario to REPL text
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+
   if (args.length === 0) {
     await startRepl();
+    process.exit(0);
+  }
+
+  // --to-repl: convert a YAML scenario to equivalent REPL text commands
+  if (args[0] === '--to-repl') {
+    const filePath = args[1];
+    if (!filePath) {
+      console.error('Usage: --to-repl <scenario.yaml>');
+      process.exit(1);
+    }
+    const absPath = path.resolve(filePath);
+    if (!fs.existsSync(absPath)) {
+      console.error(`Error: file not found: ${absPath}`);
+      process.exit(1);
+    }
+    let source: string;
+    try {
+      source = fs.readFileSync(absPath, 'utf-8');
+    } catch (e) {
+      console.error(`Error reading file: ${e instanceof Error ? e.message : String(e)}`);
+      process.exit(1);
+    }
+    let scenario;
+    try {
+      scenario = parseYamlScenario(source, path.dirname(absPath));
+    } catch (e) {
+      console.error(`Parse error: ${e instanceof Error ? e.message : String(e)}`);
+      process.exit(1);
+    }
+    process.stdout.write(scenarioToRepl(scenario) + '\n');
     process.exit(0);
   }
 

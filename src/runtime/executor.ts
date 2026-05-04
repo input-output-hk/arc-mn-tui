@@ -1,6 +1,6 @@
-import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt } from '../ast.js';
+import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt, ChainTipStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
 import { ExecutionContext } from './context.js';
-import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, NIGHT_TOKEN_ID, type SendRequest } from './wallet.js';
+import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type SendRequest } from './wallet.js';
 import { isPgpArmored, decryptWithGpg } from '../gpg.js';
 import { logger } from '../logger.js';
 
@@ -18,19 +18,26 @@ export async function executeScenario(scenario: Scenario): Promise<void> {
 
 export async function executeStmt(stmt: Stmt, ctx: ExecutionContext): Promise<void> {
   switch (stmt.kind) {
-    case 'logging':     return executeLogging(stmt);
-    case 'config':      return executeConfig(stmt, ctx);
-    case 'wallet':      return executeWallet(stmt, ctx);
-    case 'comment':     return executeComment(stmt);
-    case 'inspect':     return executeInspect(stmt, ctx);
-    case 'send':        return executeSend(stmt, ctx);
-    case 'designate':   return executeDesignate(stmt, ctx);
-    case 'dedesignate': return executeDedesignate(stmt, ctx);
-    case 'deploy':      return executeDeploy(stmt, ctx);
-    case 'mint':        return executeMint(stmt, ctx);
-    case 'contract':    return executeContract(stmt, ctx);
-    case 'wait':        return executeWait(stmt, ctx);
-    case 'sleep':       return executeSleep(stmt);
+    case 'logging':          return executeLogging(stmt);
+    case 'config':           return executeConfig(stmt, ctx);
+    case 'wallet':           return executeWallet(stmt, ctx);
+    case 'comment':          return executeComment(stmt);
+    case 'inspect':          return executeInspect(stmt, ctx);
+    case 'send':             return executeSend(stmt, ctx);
+    case 'designate':        return executeDesignate(stmt, ctx);
+    case 'dedesignate':      return executeDedesignate(stmt, ctx);
+    case 'deploy':           return executeDeploy(stmt, ctx);
+    case 'mint':             return executeMint(stmt, ctx);
+    case 'contract':         return executeContract(stmt, ctx);
+    case 'wait':             return executeWait(stmt, ctx);
+    case 'sleep':            return executeSleep(stmt);
+    case 'chain-tip':        return executeChainTip(stmt, ctx);
+    case 'new-wallet':       return executeNewWallet(stmt, ctx);
+    case 'sweep':            return executeSweep(stmt, ctx);
+    case 'tx-info':          return executeTxInfo(stmt, ctx);
+    case 'expect-fail':      return executeExpectFail(stmt, ctx);
+    case 'inspect-contract': return executeInspectContract(stmt);
+    case 'graphql':          return executeGraphql(stmt, ctx);
   }
 }
 
@@ -228,7 +235,7 @@ async function executeDesignate(stmt: DesignateStmt, ctx: ExecutionContext): Pro
 
   const txHash = await designateForDust(w, ctx.network, receiver);
 
-  if (stmt.name) {
+  if (txHash !== null && stmt.name) {
     ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
     logger.info(`designate: transaction bound as "${stmt.name}"`, { txHash });
   }
@@ -338,5 +345,177 @@ async function executeWait(stmt: WaitStmt, ctx: ExecutionContext): Promise<void>
       });
       break;
     }
+    case 'dust-gte': {
+      const w         = ctx.getWallet(cond.wallet);
+      const threshold = parseDustAmount(cond.amount);
+      await waitForDustBalance(w, ctx.network, threshold);
+      break;
+    }
   }
+}
+
+// ---------------------------------------------------------------------------
+// chain-tip
+// ---------------------------------------------------------------------------
+
+async function executeChainTip(_stmt: ChainTipStmt, ctx: ExecutionContext): Promise<void> {
+  logger.info(`chain-tip: querying ${ctx.network.indexerUrl}`);
+  const result = await queryChainTip(ctx.network.indexerUrl);
+  if (result.height !== null) {
+    logger.info(`chain-tip: current height`, { height: result.height, network: ctx.network.name });
+  } else {
+    logger.info(`chain-tip: response received (schema may differ)`, { data: result.raw });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// new-wallet
+// ---------------------------------------------------------------------------
+
+async function executeNewWallet(stmt: NewWalletStmt, ctx: ExecutionContext): Promise<void> {
+  const instance = await generateWallet(stmt.name);
+  ctx.addWallet(instance);
+  logger.info(`new-wallet: "${stmt.name}" created and registered (seed phrase logged above)`);
+}
+
+// ---------------------------------------------------------------------------
+// sweep
+// ---------------------------------------------------------------------------
+
+/** 0.01 NIGHT in raw units — reserved to cover unshielded NIGHT transfer fees. */
+const SWEEP_NIGHT_FEE_BUFFER = 10_000n;
+
+async function executeSweep(stmt: SweepStmt, ctx: ExecutionContext): Promise<void> {
+  const source = ctx.getWallet(stmt.from);
+
+  // Ensure the wallet is synced so we can read current balances.
+  if (!source.facade) {
+    await startAndSync(source, ctx.network);
+  } else if (!source.balances) {
+    await refreshSync(source);
+  }
+
+  const balances = source.balances!;
+  const requests: SendRequest[] = [];
+
+  // Shielded pool — fees are paid in DUST, so we can send the full amount.
+  const shieldedTo = resolveRecipient(stmt.to, 'shielded', ctx);
+  for (const [tokenId, amount] of Object.entries(balances.shielded)) {
+    if (amount > 0n) requests.push({ type: 'shielded', tokenId, amount, to: shieldedTo });
+  }
+
+  // Unshielded pool — NIGHT fees are paid in NIGHT, so leave a small buffer.
+  const unshieldedTo = resolveRecipient(stmt.to, 'unshielded', ctx);
+  for (const [tokenId, amount] of Object.entries(balances.unshielded)) {
+    if (tokenId === NIGHT_TOKEN_ID) {
+      const sendable = amount > SWEEP_NIGHT_FEE_BUFFER ? amount - SWEEP_NIGHT_FEE_BUFFER : 0n;
+      if (sendable > 0n) requests.push({ type: 'unshielded', tokenId, amount: sendable, to: unshieldedTo });
+    } else {
+      if (amount > 0n) requests.push({ type: 'unshielded', tokenId, amount, to: unshieldedTo });
+    }
+  }
+
+  if (requests.length === 0) {
+    logger.info(`sweep: wallet "${source.name}" has no tokens to sweep`);
+    return;
+  }
+
+  logger.info(`sweep: sweeping ${requests.length} token type(s) from "${source.name}" to "${stmt.to}"`);
+  const txHash = await sendTokens(source, ctx.network, requests);
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`sweep: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// tx-info
+// ---------------------------------------------------------------------------
+
+async function executeTxInfo(stmt: TxInfoStmt, ctx: ExecutionContext): Promise<void> {
+  // Resolve the tx: either a named binding from ctx.txs or a raw hash.
+  let txHash: string;
+  const bound = ctx.txs.get(stmt.tx);
+  if (bound) {
+    txHash = bound.txHash;
+    logger.info(`tx-info: looking up "${stmt.tx}"`, { txHash });
+  } else {
+    txHash = stmt.tx;
+    logger.info(`tx-info: looking up raw hash`, { txHash });
+  }
+
+  const info = await queryTxInfo(txHash, ctx.network.indexerUrl);
+  if (!info) {
+    logger.info(`tx-info: transaction not found (may not be indexed yet)`, { txHash });
+    return;
+  }
+
+  logger.info(`tx-info: transaction details`, {
+    hash:        info.hash,
+    blockHeight: info.blockHeight,
+    status:      info.status,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// expect-fail
+// ---------------------------------------------------------------------------
+
+async function executeExpectFail(stmt: ExpectFailStmt, ctx: ExecutionContext): Promise<void> {
+  try {
+    await executeStmt(stmt.stmt, ctx);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (stmt.message) {
+      if (!msg.toLowerCase().includes(stmt.message.toLowerCase()))
+        throw new Error(
+          `expect-fail: error occurred but message did not match expected fragment.\n` +
+          `  Expected: "${stmt.message}"\n  Got:      "${msg}"`,
+        );
+    }
+    logger.info(`expect-fail: inner statement failed as expected`, { error: msg });
+    return;
+  }
+  // Inner statement succeeded — that's the failure mode for expect-fail.
+  throw new Error(
+    `expect-fail: inner statement succeeded, but failure was expected` +
+    (stmt.message ? ` (expected error: "${stmt.message}")` : ''),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// graphql
+// ---------------------------------------------------------------------------
+
+async function executeGraphql(stmt: GraphqlStmt, ctx: ExecutionContext): Promise<void> {
+  logger.info(`graphql: querying ${ctx.network.indexerUrl}`);
+  if (stmt.variables) logger.debug(`graphql: variables`, stmt.variables);
+
+  const response = await runGraphql(ctx.network.indexerUrl, stmt.query, stmt.variables);
+
+  if (response.errors && (response.errors as unknown[]).length > 0) {
+    logger.warn(`graphql: response contains errors`, { errors: response.errors });
+  }
+
+  logger.info(`graphql: response`, { data: response.data });
+
+  if (stmt.name) {
+    ctx.addResult(stmt.name, response.data);
+    logger.info(`graphql: result bound as "${stmt.name}"`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// inspect-contract
+// ---------------------------------------------------------------------------
+
+async function executeInspectContract(stmt: InspectContractStmt): Promise<void> {
+  logger.info(`inspect-contract: loading ${stmt.managed}`);
+  const result = await inspectContract(stmt.managed);
+  logger.info(`inspect-contract: "${result.contractName}"`, {
+    entryPoints: result.entryPoints.length > 0 ? result.entryPoints : '(none detected)',
+    zkKeyFiles:  result.zkKeyFiles.length  > 0 ? result.zkKeyFiles  : '(none found)',
+    hasLedger:   result.hasLedger,
+  });
 }

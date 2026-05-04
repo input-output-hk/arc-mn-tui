@@ -16,7 +16,14 @@ Commands:
   inspect <wallet>                                       Print wallet addresses and balances
   wait synced <wallet>                                   Sync wallet to chain tip (or refresh if already synced)
   wait confirmed <tx-name>                               Wait for a submitted transaction to be confirmed
+  wait dust <wallet> gte <amount>                        Poll until wallet DUST balance >= amount (15 implied decimal places)
   sleep <seconds>                                        Pause execution for the given number of seconds
+  chain-tip                                              Query the current block height from the indexer
+  new-wallet <name>                                      Generate a random wallet and print its seed phrase
+  sweep from <wallet> to <dest> [as <name>]             Send all tokens from a wallet to a destination
+  tx-info <tx-name-or-hash>                             Display details of a submitted transaction
+  inspect-contract <managed-path>                        Show entry points and ZK keys for a contract
+  graphql "<query>" [as <name>]                          Run a GraphQL query against the indexer
   send <amount> [NIGHT] from <wallet> to <dest>          Send tokens (dest = wallet name or bech32 address)
     [shielded]                                             Use shielded pool (default: unshielded)
     [as <name>]                                            Bind result for "wait confirmed <name>"

@@ -127,6 +127,38 @@ The managed case is unaffected — it calls the compiled contract's `ledger()` f
 
 ---
 
+## 2026-05-04: "root should be in the arena" — stale sync state causes deploy/send rejection
+
+**Symptom**: Contract deployment (and possibly `send`, `designate`) fails at submission with:
+```
+1002: Verification Error: Runtime error: ... root should be in the arena ...
+BackendLoader::get(): key <hash> not in storage arena.
+Are you sure you persisted this key or one of its ancestors?
+```
+The error originates in `midnight_node_ledger::host_api::ledger_8` during `validate_transaction` → `get_transaction_cost`.
+
+**Root cause**: The Midnight node prunes old state trie roots. When the wallet facade is restored from a cached sync state that is several blocks old, the transaction it builds internally references the old restored-from root. Even though the facade re-syncs to the current tip (emitting `isSynced=true` after a few emissions), the balanced transaction is anchored at the stale restore root, which has since been pruned from the node. The node rejects it immediately at submission. Retrying will never succeed — the root is gone.
+
+**Resolution**: Evict the stale sync state and let the wallet re-sync fresh from the current tip:
+```bash
+rm ~/.cache/mn-tx/<wallet-name>/sync-state/*.dat
+```
+The next run falls back to a full sync, anchors the transaction at the current chain tip, and the deployment succeeds.
+
+**Rule**: If a deploy/send fails with `storage arena` and all retries are exhausted, the sync state cache is the first thing to evict. This is distinct from transient `Transaction submission error` failures, which retrying can resolve.
+
+---
+
+## 2026-05-04: chain-tip GraphQL field is `block.height`, not `blockchainState.height`
+
+**Problem**: The initial `chain-tip` query used `query { blockchainState { height } }`. The live preprod indexer returned `Unknown field "blockchainState" on type "Query"`.
+
+**Root cause**: The Midnight indexer v4 GraphQL schema exposes `block { height }` at the top level, not `blockchainState`. This was confirmed by examining `arc-mn-tui/src/hooks/useMidnightNode.ts`, which uses `{ block { height } }` for its indexer height polling.
+
+**Resolution**: Updated `CHAIN_TIP_QUERY` in `src/runtime/wallet.ts` to `{ block { height } }` and updated the response path from `json.data.blockchainState.height` to `json.data.block.height`.
+
+---
+
 ## 2026-05-01: `callTx.*` results contain two distinct hash fields — always use `txId`
 
 **Problem**: `callTx.mint()` (and other `callTx.*` operations) return a result whose `public` object spreads the return value of `watchForTxData`. That object contains **two different hash fields**:

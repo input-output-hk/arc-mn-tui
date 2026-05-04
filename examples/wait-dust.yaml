@@ -1,0 +1,25 @@
+scenario:
+  name: wait-dust
+  steps:
+    - logging:
+        consoleLevel: info
+    - import: ../local/networks/preprod.yaml
+    - import: ../local/secrets/minuit.yaml
+
+    # Designate the wallet's NIGHT UTXOs for DUST generation.
+    # If all UTXOs are already designated this is a no-op (no error).
+    - designate:
+        wallet: minuit
+
+    # Poll until the wallet accumulates at least 0.001 DUST (10^12 raw units).
+    # DUST accrues passively on each block (~20 s on preprod).
+    # If a designation transaction was just submitted above, this loop
+    # naturally waits for it to confirm and for DUST to start accruing.
+    - wait:
+        dust:
+          wallet: minuit
+          gte: "0.001"
+
+    # Inspect the wallet to confirm the DUST balance.
+    - inspect:
+        wallet: minuit

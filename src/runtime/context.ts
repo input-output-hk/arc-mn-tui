@@ -23,6 +23,8 @@ export class ExecutionContext {
   contracts  = new Map<string, string>();
   /** Named token type ID bindings — set by mint (token-name:), read by send. */
   tokens     = new Map<string, string>();
+  /** Named arbitrary result bindings — set by graphql (name:). */
+  results    = new Map<string, unknown>();
 
   setNetwork(name: NetworkName, overrides: { nodeUrl?: string; indexerUrl?: string; proofServerUrl?: string } = {}): void {
     this.network = buildNetworkConfig(name, overrides);
@@ -64,5 +66,13 @@ export class ExecutionContext {
   /** Resolve a token name: checks token bindings first, then contract bindings, then returns as-is. */
   resolveTokenId(name: string): string {
     return this.tokens.get(name) ?? this.contracts.get(name) ?? name;
+  }
+
+  addResult(name: string, data: unknown): void {
+    this.results.set(name, data);
+  }
+
+  getResult(name: string): unknown {
+    return this.results.get(name);
   }
 }

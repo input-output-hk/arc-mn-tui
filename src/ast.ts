@@ -102,6 +102,10 @@ export interface ContractStmt {
 export type WaitCondition =
   | { type: 'synced';    wallet: string }
   | { type: 'confirmed'; tx:     string }
+  /** Poll until the wallet's DUST balance reaches or exceeds the threshold.
+   *  `amount` is a decimal string with 15 implied decimal places
+   *  (e.g. "0.001" = 10^12 raw DUST units). */
+  | { type: 'dust-gte';  wallet: string; amount: string }
 
 export interface WaitStmt {
   kind:      'wait';
@@ -111,6 +115,60 @@ export interface WaitStmt {
 export interface SleepStmt {
   kind:    'sleep';
   seconds: number;
+}
+
+/** Query the current chain tip (latest block height and hash). */
+export interface ChainTipStmt {
+  kind: 'chain-tip';
+}
+
+/** Generate a fresh BIP39 mnemonic, derive keys, and register as a named wallet.
+ *  The seed phrase is printed to the log at INFO level. */
+export interface NewWalletStmt {
+  kind: 'new-wallet';
+  name: string;
+}
+
+/** Send all available tokens from one wallet to another.
+ *  Shielded tokens are sent in full (fees paid in DUST).
+ *  Unshielded NIGHT is sent minus a small fee buffer (~0.01 NIGHT). */
+export interface SweepStmt {
+  kind:  'sweep';
+  from:  string;   // source wallet name
+  to:    string;   // destination wallet name or bech32 address
+  name?: string;   // optional binding for wait confirmed
+}
+
+/** Query and display interpretable fields for a submitted transaction. */
+export interface TxInfoStmt {
+  kind:  'tx-info';
+  /** Named transaction binding from ctx.txs, or a raw hex/0x-prefixed hash. */
+  tx:    string;
+}
+
+/** Wrap a single statement and succeed if — and only if — it throws.
+ *  If the inner statement succeeds when failure was expected, the scenario halts. */
+export interface ExpectFailStmt {
+  kind:     'expect-fail';
+  stmt:     Stmt;
+  /** Optional fragment that must appear in the error message (case-insensitive). */
+  message?: string;
+}
+
+/** Display entry points, ZK keys, and state structure for a compiled Compact contract. */
+export interface InspectContractStmt {
+  kind:    'inspect-contract';
+  managed: string;   // path to managed/ directory (contains contract/index.js)
+}
+
+/** Execute an arbitrary GraphQL query against the configured indexer endpoint.
+ *  The raw JSON response is logged. The `data` field is optionally bound by name. */
+export interface GraphqlStmt {
+  kind:       'graphql';
+  query:      string;
+  variables?: Record<string, unknown>;
+  /** Bind `response.data` under this name in the context result store. */
+  name?:      string;
 }
 
 export type Stmt =
@@ -126,7 +184,14 @@ export type Stmt =
   | MintStmt
   | ContractStmt
   | WaitStmt
-  | SleepStmt;
+  | SleepStmt
+  | ChainTipStmt
+  | NewWalletStmt
+  | SweepStmt
+  | TxInfoStmt
+  | ExpectFailStmt
+  | InspectContractStmt
+  | GraphqlStmt;
 
 // ---------------------------------------------------------------------------
 // Top-level scenario

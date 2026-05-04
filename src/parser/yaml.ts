@@ -1,7 +1,7 @@
 import * as fs   from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
-import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt } from '../ast.js';
+import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // YAML → AST
@@ -188,7 +188,14 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
         const condition: WaitCondition = { type: 'confirmed', tx: body.confirmed };
         return [{ kind: 'wait', condition }];
       }
-      throw new Error(`${loc}.wait: unknown condition. Supported: { synced: <wallet-name> }, { confirmed: <tx-name> }`);
+      if (body.dust != null) {
+        const d = body.dust;
+        if (typeof d?.wallet !== 'string') throw new Error(`${loc}.wait.dust: "wallet" must be a string`);
+        if (d?.gte == null) throw new Error(`${loc}.wait.dust: "gte" is required`);
+        const condition: WaitCondition = { type: 'dust-gte', wallet: d.wallet, amount: String(d.gte) };
+        return [{ kind: 'wait', condition }];
+      }
+      throw new Error(`${loc}.wait: unknown condition. Supported: { synced: <wallet-name> }, { confirmed: <tx-name> }, { dust: { wallet, gte: <amount> } }`);
     }
 
     case 'sleep': {
@@ -196,6 +203,69 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
       if (!Number.isFinite(secs) || secs < 0)
         throw new Error(`${loc}.sleep: value must be a non-negative number of seconds`);
       const stmt: SleepStmt = { kind: 'sleep', seconds: secs };
+      return [stmt];
+    }
+
+    case 'chain-tip': {
+      return [{ kind: 'chain-tip' }];
+    }
+
+    case 'new-wallet': {
+      if (typeof body?.name !== 'string')
+        throw new Error(`${loc}.new-wallet: "name" must be a string`);
+      const stmt: NewWalletStmt = { kind: 'new-wallet', name: body.name };
+      return [stmt];
+    }
+
+    case 'sweep': {
+      if (typeof body?.from !== 'string') throw new Error(`${loc}.sweep: "from" must be a string`);
+      if (typeof body?.to   !== 'string') throw new Error(`${loc}.sweep: "to" must be a string`);
+      const stmt: SweepStmt = { kind: 'sweep', from: body.from, to: body.to };
+      if (typeof body?.name === 'string') stmt.name = body.name;
+      return [stmt];
+    }
+
+    case 'tx-info': {
+      if (typeof body?.tx !== 'string' && typeof body?.hash !== 'string')
+        throw new Error(`${loc}.tx-info: "tx" (binding name) or "hash" (raw hex) must be a string`);
+      const stmt: TxInfoStmt = { kind: 'tx-info', tx: (body.tx ?? body.hash) as string };
+      return [stmt];
+    }
+
+    case 'expect-fail': {
+      // body is a step object (one statement key = the inner step to wrap),
+      // with an optional sibling "message" key for error-message assertion.
+      if (typeof body !== 'object' || body === null)
+        throw new Error(`${loc}.expect-fail: body must be a step object`);
+      const message = typeof body.message === 'string' ? body.message : undefined;
+      // Build the inner step object without the 'message' field.
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { message: _msg, ...innerBody } = body as Record<string, unknown>;
+      const innerStmts = parseStep(innerBody, index, baseDir);
+      if (innerStmts.length !== 1)
+        throw new Error(`${loc}.expect-fail: inner step must expand to exactly one statement`);
+      const stmt: ExpectFailStmt = { kind: 'expect-fail', stmt: innerStmts[0] };
+      if (message !== undefined) stmt.message = message;
+      return [stmt];
+    }
+
+    case 'inspect-contract': {
+      if (typeof body?.managed !== 'string')
+        throw new Error(`${loc}.inspect-contract: "managed" must be a string`);
+      const stmt: InspectContractStmt = { kind: 'inspect-contract', managed: body.managed };
+      return [stmt];
+    }
+
+    case 'graphql': {
+      if (typeof body?.query !== 'string')
+        throw new Error(`${loc}.graphql: "query" must be a string`);
+      const stmt: GraphqlStmt = { kind: 'graphql', query: body.query };
+      if (body.variables != null) {
+        if (typeof body.variables !== 'object' || Array.isArray(body.variables))
+          throw new Error(`${loc}.graphql: "variables" must be an object`);
+        stmt.variables = body.variables as Record<string, unknown>;
+      }
+      if (typeof body.name === 'string') stmt.name = body.name;
       return [stmt];
     }
 

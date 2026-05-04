@@ -1,0 +1,38 @@
+scenario:
+  name: sweep-tokens
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ../local/secrets/minuit.yaml
+    - import: ../local/secrets/mesonuktion.yaml
+    - import: ../local/networks/preprod.yaml
+
+    # Inspect starting balances.
+    - wait:
+        synced: minuit
+    - inspect:
+        wallet: minuit
+
+    # Sweep all shielded and unshielded tokens from minuit to mesonuktion.
+    #
+    # Behaviour:
+    #   - Shielded tokens: sent in full (fees paid in DUST).
+    #   - Unshielded NIGHT: sent minus ~0.01 NIGHT fee buffer.
+    #   - Unshielded other tokens: sent in full.
+    #   - If the source wallet has no tokens, a log message is emitted and
+    #     the step succeeds without submitting a transaction.
+    - sweep:
+        from: minuit
+        to: mesonuktion
+        name: sweep1
+
+    - wait:
+        confirmed: sweep1
+
+    # Re-sync and inspect to verify the sweep.
+    - wait:
+        synced: minuit
+    - inspect:
+        wallet: minuit

@@ -561,7 +561,7 @@ export async function designateForDust(
   instance:  WalletInstance,
   network:   NetworkConfig,
   receiver?: string,
-): Promise<string> {
+): Promise<string | null> {
   if (!instance.facade) {
     logger.info(`wallet "${instance.name}": auto-syncing before designate`);
     await startAndSync(instance, network);
@@ -584,8 +584,10 @@ export async function designateForDust(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .filter((c: any) => !c.meta?.registeredForDustGeneration);
 
-  if (utxos.length === 0)
-    throw new Error(`wallet "${instance.name}": no unregistered NIGHT UTXOs — all already designated`);
+  if (utxos.length === 0) {
+    logger.info(`wallet "${instance.name}": all NIGHT UTXOs already designated — skipping`);
+    return null;
+  }
 
   logger.info(`wallet "${instance.name}": designating ${utxos.length} UTXO(s) for DUST generation`);
 
@@ -1099,6 +1101,248 @@ export async function queryContractState(
       throw new Error(`contract: failed to serialise raw state: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Execute an arbitrary GraphQL query against the indexer
+// ---------------------------------------------------------------------------
+
+export interface GraphqlResponse {
+  data:    unknown;
+  errors?: unknown[];
+}
+
+export async function runGraphql(
+  indexerUrl: string,
+  query:      string,
+  variables?: Record<string, unknown>,
+): Promise<GraphqlResponse> {
+  const body = JSON.stringify(variables ? { query, variables } : { query });
+  const resp = await fetch(indexerUrl, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
+  const text = await resp.text();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return JSON.parse(text) as any;
+}
+
+// ---------------------------------------------------------------------------
+// Poll until DUST balance >= threshold
+// ---------------------------------------------------------------------------
+
+/** DUST uses 15 implied decimal places (1 DUST = 10^15 raw units). */
+const DUST_DECIMALS = 15;
+
+/** Parse a decimal DUST amount string into raw bigint units. */
+export function parseDustAmount(amount: string): bigint {
+  const trimmed = amount.trim();
+  const dotIdx  = trimmed.indexOf('.');
+  if (dotIdx === -1) {
+    return BigInt(trimmed) * (10n ** BigInt(DUST_DECIMALS));
+  }
+  const intPart  = trimmed.slice(0, dotIdx)  || '0';
+  const fracPart = trimmed.slice(dotIdx + 1).padEnd(DUST_DECIMALS, '0').slice(0, DUST_DECIMALS);
+  return BigInt(intPart) * (10n ** BigInt(DUST_DECIMALS)) + BigInt(fracPart);
+}
+
+/** Format raw DUST units as a decimal string for logging. */
+function formatDust(raw: bigint): string {
+  const scale = 10n ** BigInt(DUST_DECIMALS);
+  const major = raw / scale;
+  const minor = raw % scale;
+  return `${major}.${String(minor).padStart(DUST_DECIMALS, '0')} DUST`;
+}
+
+/** Wait (on each isSynced emission) until the wallet's DUST balance >= threshold.
+ *  The wallet must already have an active facade (i.e. have been started). */
+export async function waitForDustBalance(
+  instance:    WalletInstance,
+  network:     NetworkConfig,
+  threshold:   bigint,
+  timeoutMs:   number = 10 * 60 * 1000,   // 10 minutes default
+): Promise<void> {
+  if (!instance.facade) {
+    logger.info(`wallet "${instance.name}": auto-syncing before wait dust`);
+    await startAndSync(instance, network);
+  }
+
+  logger.info(`wait: polling DUST balance for "${instance.name}" (target >= ${formatDust(threshold)})`);
+
+  // The facade emits a new state on every block. We filter for synced states
+  // where the DUST balance has reached the threshold.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const state = await Rx.firstValueFrom(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (instance.facade.state() as Rx.Observable<any>).pipe(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      Rx.filter((s: any) => {
+        if (!s.isSynced) return false;
+        const balance = s.dust.balance(new Date()) as bigint;
+        logger.debug(`wait dust: "${instance.name}" balance = ${formatDust(balance)}`);
+        return balance >= threshold;
+      }),
+      Rx.timeout(timeoutMs),
+    ),
+  );
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const balance = (state as any).dust.balance(new Date()) as bigint;
+
+  // Update cached balances so subsequent inspect/sweep sees fresh values.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const designated = ((state as any).unshielded?.availableCoins ?? [] as any[])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .filter((c: any) => c.meta?.registeredForDustGeneration === true).length;
+  instance.balances = {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    shielded:        (state as any).shielded.balances   as Record<string, bigint>,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    unshielded:      (state as any).unshielded.balances as Record<string, bigint>,
+    dust:            balance,
+    designatedUtxos: designated,
+  };
+
+  logger.info(`wait: "${instance.name}" DUST balance reached threshold`, {
+    balance:   formatDust(balance),
+    threshold: formatDust(threshold),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Generate a fresh BIP39 wallet (24 words / 256-bit entropy)
+// ---------------------------------------------------------------------------
+
+export async function generateWallet(name: string): Promise<WalletInstance> {
+  const mnemonic = bip39.generateMnemonic(256);
+  logger.info(`new-wallet: generated mnemonic for "${name}"`, { mnemonic });
+  return deriveKeys(name, mnemonic);
+}
+
+// ---------------------------------------------------------------------------
+// Query chain tip via indexer GraphQL
+// ---------------------------------------------------------------------------
+
+const CHAIN_TIP_QUERY = `{ block { height } }`;
+
+export async function queryChainTip(
+  indexerUrl: string,
+): Promise<{ height: number | null; raw: unknown }> {
+  const resp = await fetch(indexerUrl, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify({ query: CHAIN_TIP_QUERY }),
+  });
+  const text = await resp.text();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const json = JSON.parse(text) as any;
+
+  if (json?.errors) {
+    logger.warn('chain-tip: GraphQL errors', { errors: json.errors });
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const height = (json?.data?.block?.height as number | undefined) ?? null;
+  return { height, raw: json?.data };
+}
+
+// ---------------------------------------------------------------------------
+// Query transaction info via indexer GraphQL
+// ---------------------------------------------------------------------------
+
+const TX_INFO_QUERY = `
+  query TX_INFO($offset: TransactionOffset!) {
+    transactions(offset: $offset) {
+      hash
+      block {
+        height
+      }
+      ... on RegularTransaction {
+        transactionResult { status }
+      }
+    }
+  }
+`;
+
+export interface TxInfoResult {
+  hash:        string;
+  blockHeight: number | null;
+  status:      string;
+}
+
+export async function queryTxInfo(
+  txHash:     string,
+  indexerUrl: string,
+): Promise<TxInfoResult | null> {
+  const offset = { identifier: txHash };
+  const body   = JSON.stringify({ query: TX_INFO_QUERY, variables: { offset } });
+  const resp   = await fetch(indexerUrl, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
+  const text = await resp.text();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const json = JSON.parse(text) as any;
+
+  if (json?.errors) {
+    logger.warn('tx-info: GraphQL errors', { errors: json.errors });
+  }
+
+  const txs: unknown[] = json?.data?.transactions ?? [];
+  if (txs.length === 0) return null;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const tx     = txs[0] as any;
+  const height = tx.block?.height as number | null ?? null;
+  const status = tx.transactionResult?.status as string ?? 'unknown';
+  return { hash: tx.hash as string ?? txHash, blockHeight: height, status };
+}
+
+// ---------------------------------------------------------------------------
+// Inspect a compiled Compact contract — entry points, ZK keys, state shape
+// ---------------------------------------------------------------------------
+
+export interface ContractInspectResult {
+  contractName: string;
+  entryPoints:  string[];
+  zkKeyFiles:   string[];
+  hasLedger:    boolean;
+}
+
+export async function inspectContract(managed: string): Promise<ContractInspectResult> {
+  const absManaged = expandPath(managed);
+  const contractJs = path.join(absManaged, 'contract', 'index.js');
+  if (!fs.existsSync(contractJs))
+    throw new Error(`inspect-contract: no compiled contract at ${contractJs}`);
+
+  const contractName = path.basename(absManaged);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mod: any = await import(pathToFileURL(contractJs).href);
+
+  const entryPoints: string[] = [];
+  if (mod.Contract) {
+    const proto = Object.getOwnPropertyNames(mod.Contract.prototype ?? {});
+    entryPoints.push(...proto.filter(m => m !== 'constructor'));
+    // Also check for static methods if prototype is empty
+    if (entryPoints.length === 0) {
+      entryPoints.push(...Object.getOwnPropertyNames(mod.Contract)
+        .filter(m => !['length', 'name', 'prototype'].includes(m)));
+    }
+  }
+
+  // List ZK-related files in the managed/ directory
+  const zkKeyFiles: string[] = [];
+  try {
+    const files = fs.readdirSync(absManaged);
+    zkKeyFiles.push(...files.filter(f => f.endsWith('.zkir') || f.endsWith('.key') || f.endsWith('.vk')));
+  } catch { /* ignore */ }
+
+  const hasLedger = typeof mod.ledger === 'function';
+
+  return { contractName, entryPoints, zkKeyFiles, hasLedger };
 }
 
 // ---------------------------------------------------------------------------

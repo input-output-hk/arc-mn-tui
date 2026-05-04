@@ -54,9 +54,15 @@ See `design-history.md` for the full design. Key points:
 - **Execution model**: Petri net (implicit in runtime): places = UTXOs/balances, transitions = transactions
 - **`parallel:` blocks** have an implicit barrier at the end (all branches must complete before continuing)
 - **`defer:`** runs cleanup on scenario exit (success or failure) — scoped to the whole scenario
-- **`faucet`** is a built-in primitive; the CLI accepts a `--secrets` file with the faucet wallet seed
-- **Contract artifacts** (compiled Compact + ZK keys) are assumed present at scenario start; a helper script generates YAML metadata (type signatures, witness initializers) from compiled artifacts
+- **No faucet primitive**: the `faucet` statement was removed. Fund wallets via regular `send:` from a wallet loaded through `import:`. Sweep funds back with `sweep:`.
+- **Contract artifacts** (compiled Compact + ZK keys) are assumed present at scenario start; `inspect-contract:` shows entry points and ZK keys for a managed/ directory
 - **Error handling**: `on_fail=continue|expect`, `retry=N`, optional `delay`/`backoff` annotations on any fallible statement — see `design-history.md`
+
+### Implicit wallet auto-sync
+
+Transaction operations (`send`, `designate`, `dedesignate`, `deploy`, `mint`, `sweep`) automatically call `startAndSync()` when `instance.facade === null`. An explicit `wait: { synced: <wallet> }` before these operations is therefore **not required**.
+
+`wait synced:` **is** required before `inspect:` (which reads `instance.balances` set during sync) and whenever you want to assert fresh balances before a balance-sensitive decision. If the facade is already running, `wait synced:` calls `refreshSync()` to pull the latest balances without tearing down the connection.
 
 ## Current Source Layout
 
@@ -65,16 +71,22 @@ src/
   ast.ts            # AST node type definitions (Scenario, Stmt, etc.)
   parser/
     yaml.ts         # YAML → AST
+    text.ts         # line-oriented text syntax → AST (used by REPL)
   runtime/
     network.ts      # NetworkConfig, NETWORK_DEFAULTS, URL helpers
     wallet.ts       # address derivation + WalletFacade lifecycle
-    context.ts      # ExecutionContext (wallets, network config)
+    context.ts      # ExecutionContext (wallets, txs, contracts, tokens)
     executor.ts     # AST walker, statement handlers
-  index.ts          # CLI entry point
-examples/
-  wallet-addresses.yaml   # Use case 1: derive addresses (no network)
-  wallet-balances.yaml    # Use case 2: sync wallet + query balances
+  tools/
+    yaml-to-repl.ts # convert parsed Scenario to REPL text commands
+  repl.ts           # interactive REPL (readline loop)
+  index.ts          # CLI entry point (run file | --to-repl | REPL)
+examples/           # runnable scenario files; see README.md for descriptions
 ```
+
+## YAML Schema
+
+`schema/dsl.json` is a JSON Schema (draft-07) covering every statement type. It is wired to `examples/*.yaml` and `local/**/*.yaml` via `.vscode/settings.json` (requires the VS Code YAML extension). **Keep `schema/dsl.json` in sync whenever statement types are added, removed, or modified.** The schema is the authoritative machine-readable specification for the DSL's surface syntax.
 
 ## Repository Conventions
 
