@@ -32,10 +32,10 @@ import { NodeZkConfigProvider }                           from '@midnight-ntwrk/
 import { httpClientProofProvider }                        from '@midnight-ntwrk/midnight-js-http-client-proof-provider';
 import { indexerPublicDataProvider }                      from '@midnight-ntwrk/midnight-js-indexer-public-data-provider';
 import { levelPrivateStateProvider }                      from '@midnight-ntwrk/midnight-js-level-private-state-provider';
-import type { NetworkName }                               from '../ast.js';
+import type { NetworkName }                               from './network.js';
 import type { NetworkConfig }                             from './network.js';
 import { toWsUrl }                                        from './network.js';
-import { logger }                                         from '../logger.js';
+import { logger }                                         from './logger.js';
 
 // Allow the wallet SDK to use WebSocket for GraphQL subscriptions.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,13 +51,34 @@ export interface WalletAddresses {
   dust:       string;
 }
 
+export interface RegisteredUtxo {
+  value:      bigint;
+  intentHash: string;
+  outputNo:   number;
+  owner:      string;
+  ctime:      Date;
+}
+
+/** A NIGHT UTXO (from any wallet) that is contributing DUST to this wallet. */
+export interface DustContributor {
+  /** Raw NIGHT value (÷ 10^6 for display). */
+  value: bigint;
+  /** When the dust coin was created (= when the backing NIGHT was registered). */
+  ctime: Date;
+  /** When the backing NIGHT UTXO was spent, if applicable. */
+  dtime: Date | undefined;
+}
+
 export interface WalletBalances {
   /** NIGHT token ID is 64 zero hex chars; other tokens keyed by their token ID. */
-  shielded:        Record<string, bigint>;
-  unshielded:      Record<string, bigint>;
-  dust:            bigint;
+  shielded:             Record<string, bigint>;
+  unshielded:           Record<string, bigint>;
+  dust:                 bigint;
   /** Number of unshielded NIGHT UTXOs currently registered for DUST generation. */
-  designatedUtxos: number;
+  designatedUtxos:      number;
+  registeredUtxoList:   RegisteredUtxo[];
+  /** All NIGHT UTXOs (from any wallet) whose DUST accrues to this wallet. */
+  dustContributorList:  DustContributor[];
 }
 
 // Derived keys — network-agnostic
@@ -71,8 +92,8 @@ interface DerivedKeys {
 }
 
 export interface WalletCachePaths {
-  levelDb?:   string;  // LevelDB private state directory (contract operations)
-  syncState?: string;  // Directory for serialised shielded/unshielded/dust state
+  levelDb?:   string;  // Base dir for LevelDB private state (buildContractProviders appends /{network}/{encKey[:16]})
+  syncState?: string;  // Directory for serialised shielded/unshielded/dust state (files: *.dat)
 }
 
 export interface WalletInstance {
@@ -85,6 +106,13 @@ export interface WalletInstance {
   synced:       boolean;
   balances:     WalletBalances | null;
 }
+
+// ---------------------------------------------------------------------------
+// Progress callback — used by TUI to drive stage indicators
+// ---------------------------------------------------------------------------
+
+export type TxProgressStage    = 'building' | 'proving' | 'submitting';
+export type TxProgressCallback = (stage: TxProgressStage) => void;
 
 // ---------------------------------------------------------------------------
 // Path helpers
@@ -125,7 +153,6 @@ export async function deriveKeys(
   const shieldedSecretKeys = ledger.ZswapSecretKeys.fromSeed(rawKeys[Roles.Zswap]);
   const dustSecretKey      = ledger.DustSecretKey.fromSeed(rawKeys[Roles.Dust]);
 
-  // Expand cache paths now so the rest of the code works with absolute paths.
   const resolved: WalletCachePaths = {
     levelDb:   cachePaths.levelDb   ? expandPath(cachePaths.levelDb)   : undefined,
     syncState: cachePaths.syncState ? expandPath(cachePaths.syncState) : undefined,
@@ -237,13 +264,9 @@ function formatNight(balances: Record<string, bigint>): string {
 // Refresh balances from a live facade (called when wallet is already synced)
 // ---------------------------------------------------------------------------
 
-/** Wait for the next isSynced=true emission from the running facade and update
- *  instance.balances.  After a send, the facade briefly emits isSynced=false
- *  while it processes the new block, then isSynced=true with fresh balances.
- *  firstValueFrom waits until that happens. */
 export async function refreshSync(instance: WalletInstance): Promise<void> {
   if (!instance.facade)
-    throw new Error(`wallet "${instance.name}": no active facade — call wait synced first`);
+    throw new Error(`wallet "${instance.name}": no active facade — call startAndSync first`);
 
   logger.info(`wait: re-syncing "${instance.name}"`);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -255,21 +278,53 @@ export async function refreshSync(instance: WalletInstance): Promise<void> {
     ),
   );
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const refreshDesignated = ((state.unshielded?.availableCoins ?? []) as any[])
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    .filter((c: any) => c.meta?.registeredForDustGeneration === true).length;
+  const registeredUtxoList = extractRegisteredUtxos(state);
   instance.balances = {
-    shielded:        state.shielded.balances   as Record<string, bigint>,
-    unshielded:      state.unshielded.balances as Record<string, bigint>,
-    dust:            state.dust.balance(new Date()) as bigint,
-    designatedUtxos: refreshDesignated,
+    shielded:            state.shielded.balances   as Record<string, bigint>,
+    unshielded:          state.unshielded.balances as Record<string, bigint>,
+    dust:                state.dust.balance(new Date()) as bigint,
+    designatedUtxos:     registeredUtxoList.length,
+    registeredUtxoList,
+    dustContributorList: extractDustContributors(state),
   };
 
   logger.info(`wait: "${instance.name}" re-synced`, {
     shielded:   formatNight(instance.balances.shielded),
     unshielded: formatNight(instance.balances.unshielded),
   });
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function extractRegisteredUtxos(state: any): RegisteredUtxo[] {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return ((state.unshielded?.availableCoins ?? []) as any[])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .filter((c: any) => c.utxo?.type === NIGHT_TOKEN_ID && c.meta?.registeredForDustGeneration === true)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .map((c: any) => ({
+      value:      c.utxo.value      as bigint,
+      intentHash: c.utxo.intentHash as string,
+      outputNo:   c.utxo.outputNo   as number,
+      owner:      c.utxo.owner      as string,
+      ctime:      c.meta.ctime      as Date,
+    }));
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function extractDustContributors(state: any): DustContributor[] {
+  const nightRatio = ledger.LedgerParameters.initialParameters().dust.nightDustRatio as bigint;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return ((state.dust?.availableCoinsWithFullInfo(new Date()) ?? []) as any[])
+    // Coins with maxCap=0 have had their backing NIGHT spent with no generation capacity.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .filter((coin: any) => (coin.maxCap as bigint) > 0n)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .map((coin: any) => ({
+      // Back-compute NIGHT amount: maxCap = nightValue * nightDustRatio
+      value: nightRatio > 0n ? (coin.maxCap as bigint) / nightRatio : 0n,
+      ctime: coin.token.ctime as Date,
+      dtime: coin.dtime       as Date | undefined,
+    }));
 }
 
 export async function startAndSync(
@@ -279,8 +334,8 @@ export async function startAndSync(
   // Stop any previously running facade before creating a new one.
   if (instance.facade) {
     try { await (instance.facade as any).stop(); } catch { /* ignore */ }
-    instance.facade  = null;
-    instance.synced  = false;
+    instance.facade   = null;
+    instance.synced   = false;
     instance.balances = null;
   }
 
@@ -303,10 +358,8 @@ export async function startAndSync(
 
   if (!keystoreCache.has(network.name))
     keystoreCache.set(network.name, createKeystore(nightExternalKey, network.name));
-  const ks = keystoreCache.get(network.name);
 
   // --- Shielded wallet ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let restoredFromCache = false;
   const shieldedWallet = (() => {
     if (stateDir) {
@@ -334,7 +387,6 @@ export async function startAndSync(
     indexerClientConnection: walletCfg.indexerClientConnection,
     txHistoryStorage:        new InMemoryTransactionHistoryStorage(),
   };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const unshieldedWallet = (() => {
     if (stateDir) {
       const saved = loadSyncState(stateDir, 'unshielded');
@@ -349,6 +401,7 @@ export async function startAndSync(
         }
       }
     }
+    const ks = keystoreCache.get(network.name);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return (UnshieldedWallet as any)(unshieldedCfg).startWithPublicKey(PublicKey.fromKeyStore(ks));
   })();
@@ -360,7 +413,6 @@ export async function startAndSync(
     costParameters:          DUST_COST_PARAMETERS,
     indexerClientConnection: walletCfg.indexerClientConnection,
   };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const dustWallet = (() => {
     if (stateDir) {
       const saved = loadSyncState(stateDir, 'dust');
@@ -401,8 +453,7 @@ export async function startAndSync(
     stateDir: stateDir ?? '(no cache)',
   });
 
-  // Wait for first synced emission, logging intermediate states at TRACE.
-  // If the observable errors, stop the facade to avoid leaking WebSocket connections.
+  // Wait for first synced emission.
   let emissionCount = 0;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let state: any;
@@ -431,16 +482,15 @@ export async function startAndSync(
     throw e;
   }
 
-  instance.synced   = true;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const designatedUtxos = ((state.unshielded?.availableCoins ?? []) as any[])
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    .filter((c: any) => c.meta?.registeredForDustGeneration === true).length;
+  instance.synced = true;
+  const registeredUtxoList = extractRegisteredUtxos(state);
   instance.balances = {
-    shielded:        state.shielded.balances   as Record<string, bigint>,
-    unshielded:      state.unshielded.balances as Record<string, bigint>,
-    dust:            state.dust.balance(new Date()) as bigint,
-    designatedUtxos,
+    shielded:            state.shielded.balances   as Record<string, bigint>,
+    unshielded:          state.unshielded.balances as Record<string, bigint>,
+    dust:                state.dust.balance(new Date()) as bigint,
+    designatedUtxos:     registeredUtxoList.length,
+    registeredUtxoList,
+    dustContributorList: extractDustContributors(state),
   };
 
   logger.info(`wallet "${instance.name}": synced after ${emissionCount} state emission(s)`, {
@@ -490,9 +540,10 @@ export interface SendRequest {
 }
 
 export async function sendTokens(
-  instance: WalletInstance,
-  network:  NetworkConfig,
-  requests: SendRequest[],
+  instance:    WalletInstance,
+  network:     NetworkConfig,
+  requests:    SendRequest[],
+  onProgress?: TxProgressCallback,
 ): Promise<string> {
   if (!instance.facade) {
     logger.info(`wallet "${instance.name}": auto-syncing before send`);
@@ -505,7 +556,6 @@ export async function sendTokens(
 
   setNetworkId(network.name);
 
-  // Group outputs by transfer type; each output carries a parsed address object.
   const grouped = new Map<'shielded' | 'unshielded', { type: string; amount: bigint; receiverAddress: unknown }[]>();
   for (const req of requests) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -524,6 +574,7 @@ export async function sendTokens(
   const ttl       = new Date(Date.now() + 30 * 60 * 1000);
 
   logger.info(`wallet "${instance.name}": building transaction`);
+  onProgress?.('building');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recipe = await (instance.facade as any).transferTransaction(
     transfers,
@@ -532,6 +583,7 @@ export async function sendTokens(
   );
 
   logger.info(`wallet "${instance.name}": proving transaction`);
+  onProgress?.('proving');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const signed = await (instance.facade as any).signRecipe(
     recipe,
@@ -539,6 +591,7 @@ export async function sendTokens(
   );
 
   logger.info(`wallet "${instance.name}": submitting transaction`);
+  onProgress?.('submitting');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalized = await (instance.facade as any).finalizeRecipe(signed);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -552,15 +605,11 @@ export async function sendTokens(
 // Designate / dedesignate NIGHT UTXOs for DUST generation
 // ---------------------------------------------------------------------------
 
-/** Register all unregistered NIGHT UTXOs for DUST generation.
- *  Registration is self-financed (future DUST covers the fee), so no separate
- *  balancing step is needed — just finalise and submit.
- *  @param receiver  Wallet name or bech32 dust address to direct accrual to.
- *                   If omitted the wallet's own dust address is used. */
 export async function designateForDust(
-  instance:  WalletInstance,
-  network:   NetworkConfig,
-  receiver?: string,
+  instance:    WalletInstance,
+  network:     NetworkConfig,
+  receiver?:   string,
+  onProgress?: TxProgressCallback,
 ): Promise<string | null> {
   if (!instance.facade) {
     logger.info(`wallet "${instance.name}": auto-syncing before designate`);
@@ -582,7 +631,7 @@ export async function designateForDust(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const utxos: any[] = (state.unshielded?.availableCoins ?? [])
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    .filter((c: any) => !c.meta?.registeredForDustGeneration);
+    .filter((c: any) => c.utxo?.type === NIGHT_TOKEN_ID && !c.meta?.registeredForDustGeneration);
 
   if (utxos.length === 0) {
     logger.info(`wallet "${instance.name}": all NIGHT UTXOs already designated — skipping`);
@@ -590,8 +639,8 @@ export async function designateForDust(
   }
 
   logger.info(`wallet "${instance.name}": designating ${utxos.length} UTXO(s) for DUST generation`);
+  onProgress?.('building');
 
-  // Resolve optional receiver: wallet name → dust address, or parse raw bech32.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let dustReceiver: any;
   if (receiver) {
@@ -609,6 +658,7 @@ export async function designateForDust(
   );
 
   // Registration is self-contained and already proven — finalise directly.
+  onProgress?.('submitting');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalized = await (instance.facade as any).finalizeRecipe(recipe);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -618,12 +668,10 @@ export async function designateForDust(
   return txHash;
 }
 
-/** Deregister all registered NIGHT UTXOs from DUST generation.
- *  Unlike designation, deregistration requires a DUST fee payment, so the
- *  transaction must be balanced before finalisation. */
 export async function dedesignateFromDust(
-  instance: WalletInstance,
-  network:  NetworkConfig,
+  instance:    WalletInstance,
+  network:     NetworkConfig,
+  onProgress?: TxProgressCallback,
 ): Promise<string> {
   if (!instance.facade) {
     logger.info(`wallet "${instance.name}": auto-syncing before dedesignate`);
@@ -652,6 +700,7 @@ export async function dedesignateFromDust(
     throw new Error(`wallet "${instance.name}": no registered NIGHT UTXOs — nothing to dedesignate`);
 
   logger.info(`wallet "${instance.name}": dedesignating ${utxos.length} UTXO(s) from DUST generation`);
+  onProgress?.('building');
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recipe = await (instance.facade as any).deregisterFromDustGeneration(
@@ -668,6 +717,7 @@ export async function dedesignateFromDust(
     { ttl: new Date(Date.now() + 30 * 60_000) },
   );
 
+  onProgress?.('submitting');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalized = await (instance.facade as any).finalizeRecipe(balancedRecipe);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -679,10 +729,6 @@ export async function dedesignateFromDust(
 
 // ---------------------------------------------------------------------------
 // Contract operations — deploy, mint, query
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Retry helper
 // ---------------------------------------------------------------------------
 
 /** Call fn up to `attempts` times, waiting `delayMs` between failures. */
@@ -709,8 +755,7 @@ async function withRetry<T>(
 const TX_RETRY_ATTEMPTS = 2;
 const TX_RETRY_DELAY_MS = 10_000;
 
-/** Sign any unshielded transaction intents embedded in a balanced recipe.
- *  Ported from arc-mn-tui/src/hooks/useWalletSync.ts. */
+/** Sign any unshielded transaction intents embedded in a balanced recipe. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function signTransactionIntents(tx: any, signFn: (p: Uint8Array) => any, proofMarker: 'proof' | 'pre-proof'): void {
   if (!tx.intents || tx.intents.size === 0) return;
@@ -737,8 +782,7 @@ function signTransactionIntents(tx: any, signFn: (p: Uint8Array) => any, proofMa
   }
 }
 
-/** Build the walletProvider adapter that deployContract / findDeployedContract expect.
- *  Also returns the coin and encryption public keys read from the synced facade state. */
+/** Build the walletProvider adapter that deployContract / findDeployedContract expect. */
 async function buildWalletProvider(
   instance: WalletInstance,
   network:  NetworkConfig,
@@ -829,10 +873,11 @@ function buildContractProviders(
 /** Deploy any compiled Compact contract from its managed/ directory.
  *  Returns the deployed contract address (hex string). */
 export async function deployManagedContract(
-  instance:   WalletInstance,
-  network:    NetworkConfig,
-  managed:    string,
-  witnesses?: string,
+  instance:    WalletInstance,
+  network:     NetworkConfig,
+  managed:     string,
+  witnesses?:  string,
+  onProgress?: TxProgressCallback,
 ): Promise<string> {
   const absManaged  = expandPath(managed);
   const contractJs  = path.join(absManaged, 'contract', 'index.js');
@@ -840,6 +885,8 @@ export async function deployManagedContract(
     throw new Error(`deploy: no compiled contract at ${contractJs}`);
 
   const contractName = path.basename(absManaged);
+
+  onProgress?.('building');
   const { walletProvider, coinPublicKey, encPublicKey } = await buildWalletProvider(instance, network);
   const providers = buildContractProviders(instance, network, absManaged, contractName, walletProvider, encPublicKey);
 
@@ -856,7 +903,6 @@ export async function deployManagedContract(
     compiledContract = (CompiledContract.make(contractName, contractModule.Contract) as unknown as {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       pipe: (...fns: any[]) => any
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     }).pipe(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (CompiledContract as any).withWitnesses(witnessesFn),
@@ -881,6 +927,7 @@ export async function deployManagedContract(
     proof:    network.proofServerUrl,
   });
 
+  onProgress?.('proving');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const deployed: any = await withRetry(
     () => (deployContract as any)(providers, {
@@ -891,7 +938,7 @@ export async function deployManagedContract(
     TX_RETRY_ATTEMPTS, TX_RETRY_DELAY_MS,
     `deploy "${contractName}"`,
   );
-  void coinPublicKey; // used for provider construction above
+  void coinPublicKey;
 
   const contractAddress: string = deployed.deployTxData.public.contractAddress;
   logger.info(`deploy: "${contractName}" deployed`, { contractAddress, network: network.name });
@@ -910,6 +957,7 @@ export async function mintShieldedTokens(
   contractAddress: string,
   managed:         string,
   amount:          bigint,
+  onProgress?:     TxProgressCallback,
 ): Promise<MintResult> {
   const cleanAddr  = contractAddress.replace(/^0x/i, '');
   const absManaged = expandPath(managed);
@@ -917,6 +965,7 @@ export async function mintShieldedTokens(
   if (!fs.existsSync(contractJs))
     throw new Error(`mint: no compiled contract at ${contractJs}`);
 
+  onProgress?.('building');
   const { walletProvider, coinPublicKey, encPublicKey } = await buildWalletProvider(instance, network);
   const providers = buildContractProviders(instance, network, absManaged, 'fungible-token', walletProvider, encPublicKey);
 
@@ -945,6 +994,7 @@ export async function mintShieldedTokens(
     network: network.name, indexer: network.indexerUrl, proof: network.proofServerUrl,
   });
 
+  onProgress?.('proving');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const contract: any = await (findDeployedContract as any)(providers, {
     contractAddress: cleanAddr,
@@ -959,25 +1009,22 @@ export async function mintShieldedTokens(
     TX_RETRY_ATTEMPTS, TX_RETRY_DELAY_MS,
     `mint shielded from ${cleanAddr}`,
   );
-  // result.public spreads watchForTxData's return value, which contains both
-  // txId (33-byte TransactionIdentifier, the value returned by facade.submitTransaction)
-  // and txHash (32-byte hash from the indexer's GraphQL response).
-  // We always use txId so the value is consistent with what sendTokens/designate/dedesignate store.
-  const txHash      = result.public.txId as string;
+  const txHash    = result.public.txId as string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const tokenType   = (result.private.newCoins[0] as any)?.type as string ?? '';
+  const tokenType = (result.private.newCoins[0] as any)?.type as string ?? '';
 
   logger.info(`mint: minted ${amount} shielded tokens`, { txHash, tokenType, contract: cleanAddr });
   return { txHash, tokenType };
 }
 
-/** Mint fungible tokens into the unshielded pool (sent to the wallet's own unshielded address). */
+/** Mint fungible tokens into the unshielded pool. */
 export async function mintUnshieldedTokens(
   instance:        WalletInstance,
   network:         NetworkConfig,
   contractAddress: string,
   managed:         string,
   amount:          bigint,
+  onProgress?:     TxProgressCallback,
 ): Promise<string> {
   const cleanAddr      = contractAddress.replace(/^0x/i, '');
   const absManaged     = expandPath(managed);
@@ -985,6 +1032,7 @@ export async function mintUnshieldedTokens(
   if (!fs.existsSync(contractJs))
     throw new Error(`mint: no compiled contract at ${contractJs}`);
 
+  onProgress?.('building');
   const unshieldedAddr = computeAddresses(instance, network.name).unshielded;
   const { walletProvider, coinPublicKey, encPublicKey } = await buildWalletProvider(instance, network);
   const providers = buildContractProviders(instance, network, absManaged, 'fungible-token', walletProvider, encPublicKey);
@@ -1022,6 +1070,7 @@ export async function mintUnshieldedTokens(
     indexer:   network.indexerUrl, proof: network.proofServerUrl,
   });
 
+  onProgress?.('proving');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const contract: any = await (findDeployedContract as any)(providers, {
     contractAddress: cleanAddr,
@@ -1036,14 +1085,13 @@ export async function mintUnshieldedTokens(
     TX_RETRY_ATTEMPTS, TX_RETRY_DELAY_MS,
     `mint unshielded from ${cleanAddr}`,
   );
-  // Use txId (33-byte TransactionIdentifier) for consistency with other operations.
-  const txHash      = result.public.txId as string;
+  const txHash = result.public.txId as string;
 
   logger.info(`mint: minted ${amount} unshielded tokens`, { txHash, contract: cleanAddr, recipient: unshieldedAddr });
   return txHash;
 }
 
-/** Serialise contract state for display, handling BigInt, Uint8Array, Map, Set. */
+/** Serialise contract state for display. */
 function serializeContractState(v: unknown): unknown {
   if (v === null || v === undefined) return v;
   if (typeof v === 'bigint') return v.toString();
@@ -1060,9 +1108,7 @@ function serializeContractState(v: unknown): unknown {
   return v;
 }
 
-/** Query the public ledger state of a deployed contract.
- *  If a managed/ path is provided the state is decoded via the contract's ledger() function;
- *  otherwise raw bytes are returned as hex. */
+/** Query the public ledger state of a deployed contract. */
 export async function queryContractState(
   contractAddress: string,
   network:         NetworkConfig,
@@ -1084,10 +1130,6 @@ export async function queryContractState(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return serializeContractState((mod.ledger as any)(contractState.data));
   } else {
-    // contractState is a WASM ContractState; .data is a WASM ChargedState.
-    // ChargedState.toString() emits a Rust Debug string (not always JSON).
-    // The correct path is: ChargedState.state → StateValue, then StateValue.encode()
-    // which returns a plain JS value regardless of the state's runtime shape.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const charged = (contractState as any)?.data;
     if (!charged) return null;
@@ -1132,10 +1174,8 @@ export async function runGraphql(
 // Poll until DUST balance >= threshold
 // ---------------------------------------------------------------------------
 
-/** DUST uses 15 implied decimal places (1 DUST = 10^15 raw units). */
 const DUST_DECIMALS = 15;
 
-/** Parse a decimal DUST amount string into raw bigint units. */
 export function parseDustAmount(amount: string): bigint {
   const trimmed = amount.trim();
   const dotIdx  = trimmed.indexOf('.');
@@ -1147,7 +1187,6 @@ export function parseDustAmount(amount: string): bigint {
   return BigInt(intPart) * (10n ** BigInt(DUST_DECIMALS)) + BigInt(fracPart);
 }
 
-/** Format raw DUST units as a decimal string for logging. */
 function formatDust(raw: bigint): string {
   const scale = 10n ** BigInt(DUST_DECIMALS);
   const major = raw / scale;
@@ -1155,13 +1194,11 @@ function formatDust(raw: bigint): string {
   return `${major}.${String(minor).padStart(DUST_DECIMALS, '0')} DUST`;
 }
 
-/** Wait (on each isSynced emission) until the wallet's DUST balance >= threshold.
- *  The wallet must already have an active facade (i.e. have been started). */
 export async function waitForDustBalance(
-  instance:    WalletInstance,
-  network:     NetworkConfig,
-  threshold:   bigint,
-  timeoutMs:   number = 10 * 60 * 1000,   // 10 minutes default
+  instance:  WalletInstance,
+  network:   NetworkConfig,
+  threshold: bigint,
+  timeoutMs: number = 10 * 60 * 1000,
 ): Promise<void> {
   if (!instance.facade) {
     logger.info(`wallet "${instance.name}": auto-syncing before wait dust`);
@@ -1170,8 +1207,6 @@ export async function waitForDustBalance(
 
   logger.info(`wait: polling DUST balance for "${instance.name}" (target >= ${formatDust(threshold)})`);
 
-  // The facade emits a new state on every block. We filter for synced states
-  // where the DUST balance has reached the threshold.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const state = await Rx.firstValueFrom(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1190,18 +1225,16 @@ export async function waitForDustBalance(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const balance = (state as any).dust.balance(new Date()) as bigint;
 
-  // Update cached balances so subsequent inspect/sweep sees fresh values.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const designated = ((state as any).unshielded?.availableCoins ?? [] as any[])
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    .filter((c: any) => c.meta?.registeredForDustGeneration === true).length;
+  const registeredUtxoList = extractRegisteredUtxos(state as any); // eslint-disable-line @typescript-eslint/no-explicit-any
   instance.balances = {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    shielded:        (state as any).shielded.balances   as Record<string, bigint>,
+    shielded:            (state as any).shielded.balances   as Record<string, bigint>,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    unshielded:      (state as any).unshielded.balances as Record<string, bigint>,
-    dust:            balance,
-    designatedUtxos: designated,
+    unshielded:          (state as any).unshielded.balances as Record<string, bigint>,
+    dust:                balance,
+    designatedUtxos:     registeredUtxoList.length,
+    registeredUtxoList,
+    dustContributorList: extractDustContributors(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
   };
 
   logger.info(`wait: "${instance.name}" DUST balance reached threshold`, {
@@ -1237,11 +1270,7 @@ export async function queryChainTip(
   const text = await resp.text();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const json = JSON.parse(text) as any;
-
-  if (json?.errors) {
-    logger.warn('chain-tip: GraphQL errors', { errors: json.errors });
-  }
-
+  if (json?.errors) logger.warn('chain-tip: GraphQL errors', { errors: json.errors });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const height = (json?.data?.block?.height as number | undefined) ?? null;
   return { height, raw: json?.data };
@@ -1285,14 +1314,9 @@ export async function queryTxInfo(
   const text = await resp.text();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const json = JSON.parse(text) as any;
-
-  if (json?.errors) {
-    logger.warn('tx-info: GraphQL errors', { errors: json.errors });
-  }
-
+  if (json?.errors) logger.warn('tx-info: GraphQL errors', { errors: json.errors });
   const txs: unknown[] = json?.data?.transactions ?? [];
   if (txs.length === 0) return null;
-
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const tx     = txs[0] as any;
   const height = tx.block?.height as number | null ?? null;
@@ -1301,7 +1325,7 @@ export async function queryTxInfo(
 }
 
 // ---------------------------------------------------------------------------
-// Inspect a compiled Compact contract — entry points, ZK keys, state shape
+// Inspect a compiled Compact contract
 // ---------------------------------------------------------------------------
 
 export interface ContractInspectResult {
@@ -1318,7 +1342,6 @@ export async function inspectContract(managed: string): Promise<ContractInspectR
     throw new Error(`inspect-contract: no compiled contract at ${contractJs}`);
 
   const contractName = path.basename(absManaged);
-
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mod: any = await import(pathToFileURL(contractJs).href);
 
@@ -1326,14 +1349,12 @@ export async function inspectContract(managed: string): Promise<ContractInspectR
   if (mod.Contract) {
     const proto = Object.getOwnPropertyNames(mod.Contract.prototype ?? {});
     entryPoints.push(...proto.filter(m => m !== 'constructor'));
-    // Also check for static methods if prototype is empty
     if (entryPoints.length === 0) {
       entryPoints.push(...Object.getOwnPropertyNames(mod.Contract)
         .filter(m => !['length', 'name', 'prototype'].includes(m)));
     }
   }
 
-  // List ZK-related files in the managed/ directory
   const zkKeyFiles: string[] = [];
   try {
     const files = fs.readdirSync(absManaged);
@@ -1341,7 +1362,6 @@ export async function inspectContract(managed: string): Promise<ContractInspectR
   } catch { /* ignore */ }
 
   const hasLedger = typeof mod.ledger === 'function';
-
   return { contractName, entryPoints, zkKeyFiles, hasLedger };
 }
 
@@ -1350,7 +1370,7 @@ export async function inspectContract(managed: string): Promise<ContractInspectR
 // ---------------------------------------------------------------------------
 
 const CONFIRM_POLL_MS    = 3_000;
-const CONFIRM_TIMEOUT_MS = 10 * 60 * 1000;  // 10 minutes
+const CONFIRM_TIMEOUT_MS = 10 * 60 * 1000;
 
 const TX_CONFIRM_QUERY = `
   query TX_CONFIRM($offset: TransactionOffset!) {
@@ -1376,8 +1396,6 @@ export async function waitForConfirmation(
   while (Date.now() < deadline) {
     pollCount++;
     try {
-      // All stored txHashes are 33-byte TransactionIdentifiers from facade.submitTransaction().
-      // Query with { identifier } accordingly.
       const offset = { identifier: txHash };
       const body = JSON.stringify({ query: TX_CONFIRM_QUERY, variables: { offset } });
       const resp = await fetch(indexerUrl, {
@@ -1387,14 +1405,9 @@ export async function waitForConfirmation(
       });
       const text = await resp.text();
       logger.trace(`waitForConfirmation: poll #${pollCount} HTTP ${resp.status}`, { body: text.slice(0, 400) });
-
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const json = JSON.parse(text) as any;
-
-      if (json?.errors) {
-        logger.warn(`waitForConfirmation: GraphQL error on poll #${pollCount}`, { errors: json.errors });
-      }
-
+      if (json?.errors) logger.warn(`waitForConfirmation: GraphQL error on poll #${pollCount}`, { errors: json.errors });
       const txs: unknown[] = json?.data?.transactions ?? [];
       if (txs.length > 0) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1406,10 +1419,7 @@ export async function waitForConfirmation(
     } catch (e) {
       logger.warn(`waitForConfirmation: poll #${pollCount} error`, { error: String(e) });
     }
-
-    if (pollCount % 5 === 0) {
-      logger.info(`wait confirmed: still waiting (${pollCount} polls)`, { txHash });
-    }
+    if (pollCount % 5 === 0) logger.info(`wait confirmed: still waiting (${pollCount} polls)`, { txHash });
     await new Promise(r => setTimeout(r, CONFIRM_POLL_MS));
   }
 

@@ -4,15 +4,18 @@ import { parseYamlScenario } from './parser/yaml.js';
 import { executeScenario }   from './runtime/executor.js';
 import { startRepl }         from './repl.js';
 import { scenarioToRepl }    from './tools/yaml-to-repl.js';
-import { logger }            from './logger.js';
+import { logger }            from '../core/logger.js';
+
+// Enable console output for the DSL CLI (default is off, for TUI compatibility).
+logger.configure({ consoleLevel: 'info' });
 
 // ---------------------------------------------------------------------------
 // CLI entry point
 //
 // Usage:
-//   tsx src/index.ts                       # start interactive REPL
-//   tsx src/index.ts <scenario.yaml>       # run a scenario file
-//   tsx src/index.ts --to-repl <file.yaml> # convert YAML scenario to REPL text
+//   tsx src/dsl/cli.ts                       # start interactive REPL
+//   tsx src/dsl/cli.ts <scenario.yaml>       # run a scenario file
+//   tsx src/dsl/cli.ts --to-repl <file.yaml> # convert YAML scenario to REPL text
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
@@ -23,7 +26,6 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  // --to-repl: convert a YAML scenario to equivalent REPL text commands
   if (args[0] === '--to-repl') {
     const filePath = args[1];
     if (!filePath) {
@@ -69,7 +71,6 @@ async function main(): Promise<void> {
 
   let scenario;
   try {
-    // Pass the scenario file's directory so that relative `import:` paths resolve correctly.
     scenario = parseYamlScenario(source, path.dirname(scenarioPath));
   } catch (e) {
     console.error(`Parse error: ${e instanceof Error ? e.message : String(e)}`);

@@ -173,3 +173,71 @@ We were reading `result.public.txHash` (32 bytes) for mint operations, while `se
 **How to verify**: Inspect `node_modules/@midnight-ntwrk/midnight-js-indexer-public-data-provider/dist/index.cjs`, function `watchForTxData`. The returned object explicitly includes both `txId` (passed in as the argument) and `txHash: transaction.hash` (read from the GraphQL result).
 
 **Rule**: When consuming a `callTx.*` or `deployContract` result, use `.public.txId` for any purpose that requires querying the indexer (e.g. `wait confirmed`). The `.public.txHash` field is a 32-byte block-level hash only useful for cross-referencing with block explorers.
+
+---
+
+## 2026-05-05: Burning shielded fungible tokens requires a contract circuit
+
+**Context**: Investigating how to implement a "burn" operation for the fungible-token contract using `shieldedBurnAddress()` from the Compact standard library.
+
+**What `shieldedBurnAddress()` is**: A Compact standard-library circuit function that returns `Either<ZswapCoinPublicKey, ContractAddress>` — a specific ZswapCoinPublicKey that the Midnight ledger treats as a guaranteed burn sink. Any shielded coin created with this address as recipient is immediately and permanently destroyed by the protocol.
+
+**How burning works in Zswap**: A burn transaction works like a regular shielded send:
+1. The caller's existing shielded coins are consumed as inputs (wallet SDK selects them automatically).
+2. The circuit creates an output coin to `shieldedBurnAddress()`.
+3. The ledger destroys this output immediately.
+4. Net effect: caller loses coins, nothing survives in the system.
+
+**Why it requires a contract change**: `shieldedBurnAddress()` is **circuit-only** — it cannot be called from JavaScript. It is not exported by `ledger-v8`, `compact-runtime`, or `onchain-runtime-v3`. To burn user-held tokens, a `burn` circuit must be added to the contract. The circuit calls `mintShieldedToken(..., shieldedBurnAddress())`, which the wallet SDK balances by providing the caller's existing coins as inputs.
+
+**Proposed `burn` circuit**:
+```compact
+export circuit burn(amount: Uint<64>, token_id_bytes: Bytes<32>): [] {
+    const disclosed_amount   = disclose(amount);
+    const disclosed_token_id = disclose(token_id_bytes);
+    total_supply = (total_supply - disclosed_amount) as Uint<64>;
+    mint_nonce   = (mint_nonce + 1) as Uint<64>;
+    mintShieldedToken(
+        disclosed_token_id, disclosed_amount,
+        (mint_nonce as Field) as Bytes<32>,
+        shieldedBurnAddress()
+    );
+}
+```
+
+**Displaying the burn address**: The actual byte value of `shieldedBurnAddress()` is embedded in the WASM runtime (`onchain-runtime-v3`) and is not accessible as a JS constant. To display it, add a pure circuit to the contract:
+```compact
+export pure circuit get_burn_address(): Vector<32, Byte> {
+    return shieldedBurnAddress().left.bytes;
+}
+```
+Pure circuits can be called from JS without a transaction or ZK proof via `pureCircuits.get_burn_address()` on the compiled contract module.
+
+**Implication**: Burning requires redeploying a new contract instance — existing deployed contracts cannot be upgraded.
+
+---
+
+## 2026-05-05: DUST coin provenance is opaque by design — privacy property of the DUST system
+
+**Context**: Building the Designate screen to show which NIGHT UTXOs are generating DUST for a wallet, including cross-wallet designations.
+
+**Observation**: The dust wallet SDK (`wallet-sdk-dust-wallet`) exposes each DUST coin via `availableCoinsWithFullInfo()` with a `token.backingNight: DustInitialNonce` field (an opaque string) and `token.owner: DustPublicKey` (a bigint). Neither field identifies the backing NIGHT UTXO (`intentHash#outputNo`) or the NIGHT holder's unshielded address. The SDK provides no API to map a DUST coin back to the NIGHT UTXO that created it.
+
+**Root cause — SDK layer**: The dust wallet's private state tracks coins by the opaque `DustInitialNonce` rather than by raw UTXO identity. This nonce is computed inside the WASM runtime (`ledger-v8`) from the NIGHT UTXO during registration; there is no exported JS function to derive or reverse it.
+
+**Root cause — ledger/ZSWAP layer**: This is a deliberate privacy property, not merely an SDK oversight:
+
+- A NIGHT UTXO holder designates to a *dust public key* (the receiver's key derived from their dust secret). The designation transaction is recorded on the unshielded ledger (and is thus publicly visible to any observer querying transaction history), but the DUST wallet's internal state does not re-expose this link.
+- From the DUST receiver's perspective, they cannot determine — from wallet state alone — which specific NIGHT UTXO, or which unshielded address, is generating their DUST. Multiple designators sending to the same dust address are indistinguishable at the DUST wallet layer.
+- This gives the NIGHT holder a degree of sender privacy toward the receiver: the receiver sees "DUST is accruing" but not "wallet X's UTXO Y is the source."
+
+**Contrast with on-chain visibility**: The *designation transaction itself* is an unshielded transaction and is publicly visible on-chain. A blockchain explorer or indexer query can find which NIGHT UTXO was registered to which dust public key. The privacy is therefore at the wallet-state layer, not a cryptographic guarantee comparable to shielded (ZSWAP) transactions.
+
+**Practical implication for the TUI/DSL**: The Designate screen can show, for cross-wallet dust contributors:
+- The backing NIGHT amount (derived as `coin.maxCap / nightDustRatio`)
+- The registration date (`token.ctime`)
+- Whether the backing NIGHT has since been spent (`dtime !== undefined`)
+
+But it cannot show the NIGHT holder's address or the UTXO identity without an additional indexer query for the designation transaction history — which is out of scope for the current wallet-state-only approach.
+
+**Note on spent coins**: DUST coins whose backing NIGHT UTXO has been spent (`dtime` set) have `maxCap = 0` and `rate = 0` in the SDK — they contribute nothing to generation capacity and should be filtered out of the contributor list.

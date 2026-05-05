@@ -1,4 +1,8 @@
-import type { NetworkName } from '../ast.js';
+// ---------------------------------------------------------------------------
+// Shared network configuration — used by both the DSL interpreter and the TUI.
+// ---------------------------------------------------------------------------
+
+export type NetworkName = 'mainnet' | 'preprod' | 'preview' | 'undeployed';
 
 export interface NetworkConfig {
   name:           NetworkName;
@@ -30,17 +34,21 @@ export const NETWORK_DEFAULTS: Record<NetworkName, Omit<NetworkConfig, 'name'>> 
   },
 };
 
+export const DEFAULT_NETWORK_CONFIG: NetworkConfig = {
+  name: 'undeployed',
+  ...NETWORK_DEFAULTS['undeployed'],
+};
+
 export function buildNetworkConfig(
-  name: NetworkName,
-  overrides: { nodeUrl?: string; indexerUrl?: string; proofServerUrl?: string } = {},
+  name:      NetworkName,
+  overrides: Partial<Record<NetworkName, Partial<Omit<NetworkConfig, 'name'>>>> | Partial<Omit<NetworkConfig, 'name'>> = {},
 ): NetworkConfig {
-  const d = NETWORK_DEFAULTS[name];
-  return {
-    name,
-    nodeUrl:        overrides.nodeUrl        ?? d.nodeUrl,
-    indexerUrl:     overrides.indexerUrl     ?? d.indexerUrl,
-    proofServerUrl: overrides.proofServerUrl ?? d.proofServerUrl,
-  };
+  // Accept either a flat overrides object (DSL style) or a per-network map (TUI style).
+  const flat: Partial<Omit<NetworkConfig, 'name'>> =
+    overrides && typeof overrides === 'object' && !('nodeUrl' in overrides) && !('indexerUrl' in overrides) && !('proofServerUrl' in overrides)
+      ? ((overrides as Partial<Record<NetworkName, Partial<Omit<NetworkConfig, 'name'>>>>)[name] ?? {})
+      : (overrides as Partial<Omit<NetworkConfig, 'name'>>);
+  return { name, ...NETWORK_DEFAULTS[name], ...flat };
 }
 
 /** Convert an http(s) URL to the corresponding ws(s) URL. */

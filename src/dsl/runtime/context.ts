@@ -1,6 +1,6 @@
-import type { NetworkName } from '../ast.js';
-import { buildNetworkConfig, type NetworkConfig } from './network.js';
-import type { WalletInstance } from './wallet.js';
+import type { NetworkName } from '../../core/network.js';
+import { buildNetworkConfig, type NetworkConfig } from '../../core/network.js';
+import type { WalletInstance } from '../../core/wallet.js';
 
 // ---------------------------------------------------------------------------
 // Tx result — stored by name for use in wait confirmed

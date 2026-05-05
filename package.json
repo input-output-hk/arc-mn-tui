@@ -6,7 +6,8 @@
   "scripts": {
     "build":     "node node_modules/typescript/bin/tsc",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
-    "start":     "node node_modules/tsx/dist/cli.mjs src/index.ts"
+    "start":     "node node_modules/tsx/dist/cli.mjs src/index.tsx",
+    "dsl":       "node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts"
   },
   "dependencies": {
     "@midnight-ntwrk/compact-js": "^2.5.0",
@@ -25,13 +26,20 @@
     "@midnight-ntwrk/wallet-sdk-shielded": "^2.1.0",
     "@midnight-ntwrk/wallet-sdk-unshielded-wallet": "^2.1.0",
     "bip39": "^3.1.0",
+    "ink": "^5.0.1",
+    "ink-select-input": "^6.0.0",
+    "ink-spinner": "^5.0.0",
+    "ink-text-input": "^6.0.0",
     "js-yaml": "^4.1.0",
+    "openpgp": "^6.3.0",
+    "react": "^18.3.1",
     "rxjs": "^7.8.2",
     "ws": "^8.20.0"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
+    "@types/react": "^18.3.1",
     "@types/ws": "^8.18.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0"

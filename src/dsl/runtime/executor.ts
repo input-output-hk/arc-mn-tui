@@ -1,8 +1,8 @@
 import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt, ChainTipStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
 import { ExecutionContext } from './context.js';
-import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type SendRequest } from './wallet.js';
-import { isPgpArmored, decryptWithGpg } from '../gpg.js';
-import { logger } from '../logger.js';
+import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type RegisteredUtxo, type DustContributor, type SendRequest } from '../../core/wallet.js';
+import { isPgpArmored, decryptWithGpg } from '../../core/gpg.js';
+import { logger } from '../../core/logger.js';
 
 // ---------------------------------------------------------------------------
 // Scenario executor
@@ -154,6 +154,26 @@ function executeInspect(stmt: InspectStmt, ctx: ExecutionContext): void {
       DUST_generating_utxos: w.balances.designatedUtxos,
       ...(Object.keys(otherTokens).length > 0 ? { other: otherTokens } : {}),
     });
+
+    if (w.balances.registeredUtxoList.length > 0) {
+      logger.info(`inspect: registered UTXOs for "${w.name}"`, {
+        utxos: w.balances.registeredUtxoList.map((u: RegisteredUtxo) => ({
+          amount:         `${formatBalance(u.value)} NIGHT`,
+          utxo:           `${u.intentHash}#${u.outputNo}`,
+          registered_at:  u.ctime.toISOString().slice(0, 16) + ' UTC',
+          owner:          u.owner,
+        })),
+      });
+    }
+    if (w.balances.dustContributorList.length > 0) {
+      logger.info(`inspect: DUST contributors for "${w.name}"`, {
+        contributors: w.balances.dustContributorList.map((c: DustContributor) => ({
+          amount:        `${formatBalance(c.value)} NIGHT`,
+          registered_at: c.ctime.toISOString().slice(0, 16) + ' UTC',
+          ...(c.dtime ? { spent_at: c.dtime.toISOString().slice(0, 16) + ' UTC' } : {}),
+        })),
+      });
+    }
   }
 }
 
@@ -273,6 +293,7 @@ async function executeMint(stmt: MintStmt, ctx: ExecutionContext): Promise<void>
   const w               = ctx.getWallet(stmt.wallet);
   const contractAddress = ctx.resolveContract(stmt.contract);
   const amount          = BigInt(stmt.amount);
+  if (amount <= 0n) throw new Error(`mint: amount must be positive (got ${stmt.amount})`);
   const pool            = stmt.pool ?? 'shielded';
 
   let txHash: string;

@@ -4,7 +4,7 @@ import { ExecutionContext }           from './runtime/context.js';
 import { executeStmt }                from './runtime/executor.js';
 import { parseTextStmt, ParseError }  from './parser/text.js';
 import { parseImportFile }            from './parser/yaml.js';
-import { logger }                     from './logger.js';
+import { logger }                     from '../core/logger.js';
 
 // ---------------------------------------------------------------------------
 // Interactive REPL
