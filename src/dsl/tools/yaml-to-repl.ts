@@ -6,7 +6,7 @@
 // uses a nested step) are emitted as YAML-format comments so nothing is lost.
 // ---------------------------------------------------------------------------
 
-import type { Stmt, Scenario } from '../ast.js';
+import type { Stmt, Scenario, ParallelStmt } from '../ast.js';
 
 function stmtToText(stmt: Stmt): string[] {
   switch (stmt.kind) {
@@ -129,6 +129,16 @@ function stmtToText(stmt: Stmt): string[] {
       const q    = stmt.query.replace(/\s+/g, ' ').trim();
       const name = stmt.name ? ` as ${stmt.name}` : '';
       return [`graphql "${q}"${name}`];
+    }
+
+    case 'parallel': {
+      const lines: string[] = ['parallel'];
+      for (const step of (stmt as ParallelStmt).steps) {
+        // Indent each branch for readability; parseTextStmt trims leading whitespace.
+        lines.push(...stmtToText(step).map(l => `  ${l}`));
+      }
+      lines.push('end');
+      return lines;
     }
 
     default:

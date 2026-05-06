@@ -148,6 +148,12 @@ export interface GraphqlStmt {
   name?:      string;
 }
 
+export interface ParallelStmt {
+  kind:  'parallel';
+  /** Each element is an independent concurrent branch (single statement). */
+  steps: Stmt[];
+}
+
 export type Stmt =
   | LoggingStmt
   | ConfigStmt
@@ -168,7 +174,8 @@ export type Stmt =
   | TxInfoStmt
   | ExpectFailStmt
   | InspectContractStmt
-  | GraphqlStmt;
+  | GraphqlStmt
+  | ParallelStmt;
 
 export interface Scenario {
   name:  string;

@@ -1,7 +1,7 @@
 import * as fs   from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
-import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
+import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt, ParallelStmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // YAML → AST
@@ -65,10 +65,15 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
     }
 
     case 'logging': {
+      // Resolve file paths relative to the YAML file's directory (same convention
+      // as import:), so that e.g. `file: parallel.jsonl` in examples/parallel.yaml
+      // always lands alongside the scenario regardless of invocation CWD.
+      const rawFile = typeof body?.file === 'string' ? body.file : undefined;
+      const resolvedFile = rawFile != null ? path.resolve(baseDir, rawFile) : undefined;
       return [{
         kind:         'logging',
         consoleLevel: body?.consoleLevel != null ? parseLogLevel(body.consoleLevel, `${loc}.logging.consoleLevel`) : undefined,
-        file:         typeof body?.file      === 'string' ? body.file      : undefined,
+        file:         resolvedFile,
         fileLevel:    body?.fileLevel    != null ? parseLogLevel(body.fileLevel,    `${loc}.logging.fileLevel`)    : undefined,
       }];
     }
@@ -266,6 +271,26 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
         stmt.variables = body.variables as Record<string, unknown>;
       }
       if (typeof body.name === 'string') stmt.name = body.name;
+      return [stmt];
+    }
+
+    case 'parallel': {
+      if (!Array.isArray(body))
+        throw new Error(`${loc}.parallel: body must be an array of steps`);
+      if (body.length === 0)
+        throw new Error(`${loc}.parallel: must have at least one step`);
+      const steps: Stmt[] = [];
+      for (let i = 0; i < body.length; i++) {
+        // Disallow import: inside parallel — it expands to an unknown number of
+        // statements which cannot be wrapped in a single-statement branch.
+        if (typeof body[i] === 'object' && body[i] !== null && 'import' in body[i])
+          throw new Error(`${loc}.parallel[${i}]: import is not allowed inside a parallel block`);
+        const expanded = parseStep(body[i], i, baseDir);
+        if (expanded.length !== 1)
+          throw new Error(`${loc}.parallel[${i}]: step must expand to exactly one statement`);
+        steps.push(expanded[0]);
+      }
+      const stmt: ParallelStmt = { kind: 'parallel', steps };
       return [stmt];
     }
 

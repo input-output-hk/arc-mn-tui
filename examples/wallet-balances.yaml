@@ -3,7 +3,7 @@ scenario:
   steps:
     - logging:
         consoleLevel: debug
-        file: scenario.jsonl
+        file: wallet-balances.jsonl
         fileLevel: debug
     - import: ./secrets/alice.yaml
     - import: ./secrets/bob.yaml

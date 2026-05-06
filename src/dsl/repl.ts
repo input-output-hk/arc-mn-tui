@@ -5,6 +5,7 @@ import { executeStmt }                from './runtime/executor.js';
 import { parseTextStmt, ParseError }  from './parser/text.js';
 import { parseImportFile }            from './parser/yaml.js';
 import { logger }                     from '../core/logger.js';
+import type { Stmt }                  from './ast.js';
 
 // ---------------------------------------------------------------------------
 // Interactive REPL
@@ -38,6 +39,10 @@ Commands:
     [as <name>]                                            Bind txHash for "wait confirmed <name>"
     [token <name>]                                         Bind token type ID for use in send
   contract <address> [managed <path>]                    Query public ledger state of a contract
+  parallel                                               Start a parallel block; each line is a concurrent branch
+    <statement>                                            One statement per line (all run simultaneously)
+    ...
+  end                                                    Execute accumulated parallel branches (implicit barrier)
   config network <name>                                  Set active network (mainnet|preprod|preview|undeployed)
   config indexer <url>                                   Override indexer URL
   config relay <url>                                     Override relay/node URL
@@ -59,6 +64,10 @@ export async function startRepl(): Promise<void> {
     terminal: true,
   });
 
+  // When non-null, the REPL is in parallel-accumulation mode.
+  // Each line becomes an independent branch; 'end' submits the block.
+  let parallelBuffer: Stmt[] | null = null;
+
   logger.info('Midnight TX REPL — type "help" for commands');
   rl.prompt();
 
@@ -67,7 +76,87 @@ export async function startRepl(): Promise<void> {
       const line = raw.trim();
 
       if (line === 'exit' || line === 'quit') {
+        if (parallelBuffer !== null) {
+          process.stderr.write('warning: discarding unsubmitted parallel block\n');
+          parallelBuffer = null;
+        }
         rl.close();
+        return;
+      }
+
+      // -----------------------------------------------------------------------
+      // Parallel accumulation mode
+      // -----------------------------------------------------------------------
+      if (parallelBuffer !== null) {
+        if (line === 'end') {
+          const steps = parallelBuffer;
+          parallelBuffer = null;
+          rl.setPrompt('mn> ');
+
+          if (steps.length === 0) {
+            process.stderr.write('parse error: parallel block is empty\n');
+            rl.prompt();
+            return;
+          }
+
+          rl.pause();
+          try {
+            await executeStmt({ kind: 'parallel', steps }, ctx);
+          } catch (e) {
+            const msg   = e instanceof Error ? e.message : String(e);
+            const stack = e instanceof Error ? e.stack   : undefined;
+            logger.error(msg, stack ? { stack } : undefined);
+          }
+          rl.resume();
+          rl.prompt();
+          return;
+        }
+
+        if (line === '' || line.startsWith('#')) {
+          rl.prompt();
+          return;
+        }
+
+        if (line === 'parallel') {
+          process.stderr.write('parse error: nested parallel blocks are not supported\n');
+          rl.prompt();
+          return;
+        }
+
+        if (line.match(/^import\s/)) {
+          process.stderr.write('parse error: import is not allowed inside a parallel block\n');
+          rl.prompt();
+          return;
+        }
+
+        try {
+          const stmt = parseTextStmt(line);
+          if (stmt) parallelBuffer.push(stmt);
+        } catch (e) {
+          if (e instanceof ParseError) {
+            process.stderr.write(`parse error: ${e.message}\n`);
+          } else {
+            const msg = e instanceof Error ? e.message : String(e);
+            logger.error(msg);
+          }
+        }
+        rl.prompt();
+        return;
+      }
+
+      // -----------------------------------------------------------------------
+      // Normal mode
+      // -----------------------------------------------------------------------
+      if (line === 'parallel') {
+        parallelBuffer = [];
+        rl.setPrompt('mn parallel> ');
+        rl.prompt();
+        return;
+      }
+
+      if (line === 'end') {
+        process.stderr.write('parse error: "end" without a preceding "parallel"\n');
+        rl.prompt();
         return;
       }
 
@@ -110,6 +199,11 @@ export async function startRepl(): Promise<void> {
       rl.prompt();
     });
 
-    rl.on('close', resolve);
+    rl.on('close', () => {
+      if (parallelBuffer !== null) {
+        process.stderr.write('warning: discarding unsubmitted parallel block\n');
+      }
+      resolve();
+    });
   });
 }

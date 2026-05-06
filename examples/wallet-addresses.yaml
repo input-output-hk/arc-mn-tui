@@ -1,6 +1,10 @@
 scenario:
   name: wallet-addresses
   steps:
+    - logging:
+        consoleLevel: info
+        file: wallet-addresses.jsonl
+        fileLevel: debug
     - import: ./secrets/alice.yaml
     - import: ./secrets/bob.yaml
     - config:

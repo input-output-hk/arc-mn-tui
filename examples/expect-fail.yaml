@@ -3,6 +3,8 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
+        file: expect-fail.jsonl
+        fileLevel: debug
     - import: ./networks/preprod.yaml
 
     # Demonstrate negative testing: query a contract address that does not

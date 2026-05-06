@@ -111,6 +111,7 @@ Wallet state is cached at `~/.cache/mn-tx/<wallet-name>/sync-state/` (three file
 | [`inspect-contract.yaml`](examples/inspect-contract.yaml) | Show entry points and ZK keys for a compiled contract |
 | [`graphql.yaml`](examples/graphql.yaml) | Execute arbitrary GraphQL queries against the indexer |
 | [`expect-fail.yaml`](examples/expect-fail.yaml) | Negative testing — assert that a step fails as expected |
+| [`parallel.yaml`](examples/parallel.yaml) | Submit two transactions concurrently (alice and bob send NIGHT to each other) |
 
 ### Scenario structure
 
@@ -136,7 +137,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 
 | Statement | Description |
 |---|---|
-| `logging: { consoleLevel, file, fileLevel }` | Configure log output |
+| `logging: { consoleLevel, file, fileLevel }` | Configure log output. `file` path is resolved relative to the scenario file's directory. |
 | `config: { network, nodeUrl, indexerUrl, proofServerUrl }` | Set network endpoints |
 | `chain-tip: ~` | Query and print the current block height |
 
@@ -183,6 +184,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `sleep: <seconds>` | Pause execution for a given number of seconds |
 | `comment: <text>` | Emit a message to the log |
 | `expect-fail: <inner-step>` | Assert that the inner step throws; fail if it succeeds |
+| `parallel: [<step>, ...]` | Run all listed steps concurrently; implicit barrier waits for all to finish |
 
 ### REPL
 
@@ -197,6 +199,10 @@ mn> send 1 NIGHT from alice to bob shielded as tx1
 mn> wait confirmed tx1
 mn> chain-tip
 mn> new-wallet temp
+mn> parallel
+mn parallel>   send 10 NIGHT from alice to bob as t1
+mn parallel>   send 10 NIGHT from bob to alice as t2
+mn parallel> end
 mn> help
 ```
 

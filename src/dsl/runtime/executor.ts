@@ -1,4 +1,4 @@
-import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt, ChainTipStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
+import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt, ChainTipStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt, ParallelStmt } from '../ast.js';
 import { ExecutionContext } from './context.js';
 import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type RegisteredUtxo, type DustContributor, type DustGeneration, type SendRequest } from '../../core/wallet.js';
 import { isPgpArmored, decryptWithGpg } from '../../core/gpg.js';
@@ -38,6 +38,7 @@ export async function executeStmt(stmt: Stmt, ctx: ExecutionContext): Promise<vo
     case 'expect-fail':      return executeExpectFail(stmt, ctx);
     case 'inspect-contract': return executeInspectContract(stmt);
     case 'graphql':          return executeGraphql(stmt, ctx);
+    case 'parallel':         return executeParallel(stmt, ctx);
   }
 }
 
@@ -535,6 +536,30 @@ async function executeGraphql(stmt: GraphqlStmt, ctx: ExecutionContext): Promise
   if (stmt.name) {
     ctx.addResult(stmt.name, response.data);
     logger.info(`graphql: result bound as "${stmt.name}"`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// parallel
+// ---------------------------------------------------------------------------
+
+async function executeParallel(stmt: ParallelStmt, ctx: ExecutionContext): Promise<void> {
+  logger.info(`parallel: launching ${stmt.steps.length} concurrent branch(es)`);
+
+  // Promise.allSettled waits for every branch regardless of individual failures,
+  // consistent with "no cross-branch cancellation once started" (design-history.md).
+  const results = await Promise.allSettled(
+    stmt.steps.map(step => executeStmt(step, ctx)),
+  );
+
+  logger.info(`parallel: all ${stmt.steps.length} branch(es) finished`);
+
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failures.length > 0) {
+    const msgs = failures.map(f =>
+      f.reason instanceof Error ? f.reason.message : String(f.reason),
+    ).join('; ');
+    throw new Error(`parallel: ${failures.length} of ${stmt.steps.length} branch(es) failed: ${msgs}`);
   }
 }
 

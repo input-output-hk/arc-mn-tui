@@ -3,6 +3,8 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
+        file: graphql.jsonl
+        fileLevel: debug
     - import: ./networks/preprod.yaml
 
     # Execute arbitrary GraphQL against the configured indexer endpoint.

@@ -557,3 +557,68 @@ Compact's WASM layer performs runtime type checking; the DSL does best-effort co
 4. Wrap in `withRetry`.
 
 The main open question is argument encoding: should the DSL enforce types using pre-generated contract metadata (a separate `inspect-contract` output), or do best-effort coercion at runtime? The current design favours runtime coercion for simplicity, with a path to metadata-driven validation later.
+
+---
+
+## Implementation Phase 5: Parallel Execution
+
+### `parallel:` statement
+
+The `parallel:` statement runs a list of steps concurrently and blocks until all have completed (implicit barrier). Each item in the list is an independent concurrent branch executed as a single statement.
+
+**YAML syntax:**
+```yaml
+- parallel:
+    - send: { from: alice, to: bob, unshielded: { NIGHT: "10" }, name: t1 }
+    - send: { from: bob, to: alice, unshielded: { NIGHT: "10" }, name: t2 }
+```
+
+**REPL syntax:**
+```
+mn> parallel
+mn parallel>   send 10 NIGHT from alice to bob as t1
+mn parallel>   send 10 NIGHT from bob to alice as t2
+mn parallel> end
+```
+
+### AST
+
+`ParallelStmt` holds a flat `steps: Stmt[]`. Each element is one concurrent branch. Multi-statement branches (via a `branch:` wrapper) are deferred until a concrete use case demands it.
+
+### Executor semantics
+
+- `Promise.allSettled` waits for all branches regardless of individual failures — consistent with "no cross-branch cancellation once started."
+- After the barrier, any unhandled branch failures are aggregated into a single error: `parallel: N of M branch(es) failed: <msg1>; <msg2>`.
+- The shared `ExecutionContext` is visible to all branches. Bindings written by branches (e.g. `ctx.addTx("t1", ...)`) are available to sequential steps after the barrier. Last-write-wins if two branches bind the same name — this is a user-level concern.
+
+### Wallet concurrency constraint
+
+`startAndSync()` is not idempotent: calling it concurrently for the same `WalletInstance` causes the second call to tear down the first facade. **Parallel branches must use distinct wallets.** This is documented as a constraint rather than enforced at runtime. A per-wallet startup mutex (storing a `Promise<void>` on the instance) would be the correct fix if concurrent same-wallet access is needed.
+
+### `import:` disallowed inside `parallel:`
+
+`import:` expands to multiple statements at parse time. Allowing it inside a `parallel:` block would produce a branch wrapping an arbitrary number of statements — semantically ambiguous (should they run sequentially within the branch, or each become their own branch?). It is rejected with a parse error.
+
+### REPL parallel mode
+
+The REPL accumulates branch statements between `parallel` and `end`. `rl.setPrompt('mn parallel> ')` gives visual feedback. On `end`, the buffer is wrapped in a `ParallelStmt` and executed. Empty blocks, nested `parallel`, and `import` inside the block are all rejected with a parse error. Ctrl-D while in parallel mode discards the accumulated buffer with a warning.
+
+### `yaml-to-repl` converter
+
+`parallel` steps are emitted as `parallel` / indented branch lines / `end`. The indentation is cosmetic — `parseTextStmt` trims leading whitespace.
+
+---
+
+## Logging File Path Resolution
+
+### Problem
+
+The `logging: { file: ... }` path was previously interpreted relative to the process CWD (where the CLI is invoked). This meant a scenario file had to know the invocation directory to use a relative path, making the examples non-portable and the common pattern (`file: scenario.jsonl`) landing in the wrong place when invoked from outside the `examples/` directory.
+
+### Decision
+
+Log file paths in YAML scenarios are now resolved relative to the YAML file's own directory — the same convention used by `import:`. The resolution happens in the YAML parser's `logging:` case using `path.resolve(baseDir, body.file)`. The resulting absolute path is stored in the AST and passed directly to the logger.
+
+**Consequence for examples**: each example now specifies its own name as the log file (e.g. `examples/parallel.yaml` uses `file: parallel.jsonl`). The log file always appears alongside the scenario file regardless of where the CLI is invoked.
+
+**REPL**: the REPL has no associated file, so log file paths entered interactively are still relative to CWD. This is the correct and expected behaviour for an interactive session.

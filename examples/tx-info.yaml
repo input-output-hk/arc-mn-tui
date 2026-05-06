@@ -3,6 +3,8 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
+        file: tx-info.jsonl
+        fileLevel: debug
     - import: ./networks/preprod.yaml
 
     # Look up an existing transaction by its raw hash.

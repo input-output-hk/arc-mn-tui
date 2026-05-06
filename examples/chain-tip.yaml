@@ -3,6 +3,8 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
+        file: chain-tip.jsonl
+        fileLevel: debug
     - import: ./networks/preprod.yaml
 
     # Query the current chain tip from the indexer.

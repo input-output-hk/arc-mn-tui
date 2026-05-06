@@ -3,7 +3,7 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
-        file: scenario.jsonl
+        file: deploy.jsonl
         fileLevel: debug
     - import: ./secrets/alice.yaml
     - import: ./networks/preprod.yaml

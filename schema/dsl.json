@@ -81,7 +81,8 @@
         { "$ref": "#/$defs/TxInfoStep" },
         { "$ref": "#/$defs/ExpectFailStep" },
         { "$ref": "#/$defs/InspectContractStep" },
-        { "$ref": "#/$defs/GraphqlStep" }
+        { "$ref": "#/$defs/GraphqlStep" },
+        { "$ref": "#/$defs/ParallelStep" }
       ]
     },
 
@@ -618,6 +619,20 @@
               "description": "If provided, bind response.data under this name in the context result store."
             }
           }
+        }
+      }
+    },
+
+    "ParallelStep": {
+      "type": "object",
+      "required": ["parallel"],
+      "additionalProperties": false,
+      "properties": {
+        "parallel": {
+          "type": "array",
+          "description": "Run all listed steps concurrently. All branches must complete before execution continues (implicit barrier). import: is not allowed inside a parallel block.",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Step" }
         }
       }
     }
