@@ -113,7 +113,7 @@ export default function App() {
         {screen === 'mint'      && <Mint      onComplete={toDash} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
         {screen === 'contract'  && <Contract  network={network} />}
         {screen === 'deploy'    && <Deploy    onComplete={toDash} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
-        {screen === 'keys'      && <Keys network={network} />}
+        {screen === 'keys'      && <Keys network={network} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
         {screen === 'designate' && <Designate onComplete={toDash} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
         {screen === 'logs'      && <Logs />}
       </Box>

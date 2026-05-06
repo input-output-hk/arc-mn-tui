@@ -1,4 +1,4 @@
-import React, {useState}              from 'react';
+import React, {useState, useEffect, useRef} from 'react';
 import {Box, Text, useInput}           from 'ink';
 import Spinner                         from 'ink-spinner';
 import TextInput                       from 'ink-text-input';
@@ -8,12 +8,17 @@ import {deriveFromMnemonic, encryptMnemonic} from '../keys.js';
 import {clearWalletCache}              from '../walletCache.js';
 import type {PersistedWallet}          from '../config.js';
 import type {NetworkConfig}            from '../types.js';
+import type {WalletSyncState}          from '../hooks/useWalletSync.js';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-interface Props { network: NetworkConfig; }
+interface Props {
+  network:           NetworkConfig;
+  walletSync:        WalletSyncState;
+  onWorkInProgress?: (wip: boolean) => void;
+}
 
 type Step =
   | {kind: 'list'}
@@ -30,7 +35,7 @@ type Step =
 // Component
 // ---------------------------------------------------------------------------
 
-export default function Keys({network}: Props) {
+export default function Keys({network, walletSync, onWorkInProgress}: Props) {
   const {
     wallets, persisted, activeIndex,
     addWallet, removeWallet, setActiveIndex,
@@ -45,14 +50,36 @@ export default function Keys({network}: Props) {
   const lastIdx = Math.max(0, wallets.length - 1);
   const clamp   = (n: number) => Math.max(0, Math.min(n, lastIdx));
 
+  // Exit 'working' once the WASM cache-restore phase completes (or errors).
+  //
+  // We track the previous value of cacheLoading so we only exit on the
+  // true→false transition, not on the initial false value that exists before
+  // the wallet lifecycle effect has had a chance to set it to true.
+  const prevCacheLoadingRef = useRef(walletSync.cacheLoading);
+  useEffect(() => {
+    const prev = prevCacheLoadingRef.current;
+    prevCacheLoadingRef.current = walletSync.cacheLoading;
+    if (step.kind !== 'working') return;
+    if (prev && !walletSync.cacheLoading) {
+      // true→false: WASM restores are done, event loop is free again.
+      onWorkInProgress?.(false);
+      setStep(walletSync.error ? {kind: 'error', msg: walletSync.error} : {kind: 'list'});
+    }
+  }, [walletSync.cacheLoading, walletSync.error, step.kind]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ---- global key handler -------------------------------------------------
 
   useInput((input, key) => {
     // Dismiss errors
     if (step.kind === 'error') { setStep({kind: 'list'}); return; }
 
-    // Escape cancels any add-* step
-    if (key.escape && step.kind !== 'list') { setStep({kind: 'list'}); return; }
+    // Escape cancels any add-* step, but NOT 'working' (load is already in flight).
+    if (key.escape && step.kind !== 'list' && step.kind !== 'working') {
+      setStep({kind: 'list'}); return;
+    }
+
+    // Block all other input while the wallet cache is loading.
+    if (step.kind === 'working') return;
 
     // create-show: Enter to advance to passphrase step
     if (step.kind === 'create-show' && key.return) {
@@ -69,6 +96,8 @@ export default function Keys({network}: Props) {
         if (pw.encryptedMnemonic && !isCached(cursor)) {
           setStep({kind: 'unlock', idx: cursor, draft: ''});
         } else {
+          setStep({kind: 'working', msg: 'Loading wallet…'});
+          onWorkInProgress?.(true);
           setActiveIndex(cursor);
         }
         return;

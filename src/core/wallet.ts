@@ -387,8 +387,9 @@ function extractUnregisteredNightCount(state: any): number {
 }
 
 export async function startAndSync(
-  instance: WalletInstance,
-  network:  NetworkConfig,
+  instance:          WalletInstance,
+  network:           NetworkConfig,
+  onRestoreComplete?: () => void,
 ): Promise<void> {
   // Stop any previously running facade before creating a new one.
   if (instance.facade) {
@@ -518,6 +519,12 @@ export async function startAndSync(
 
   if (restoredFromCache)
     logger.info(`wallet "${instance.name}": sync state restored from cache (${stateDir})`);
+
+  // All synchronous WASM restore() calls are complete. Yield one final time
+  // so any stdin events that arrived during the blocking restores can drain,
+  // then notify the caller that the event loop is free again.
+  await yieldToEventLoop();
+  onRestoreComplete?.();
 
   // --- WalletFacade ---
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
