@@ -6,7 +6,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-RUNNER="node node_modules/tsx/dist/cli.mjs src/index.ts"
+RUNNER="node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts"
 passed=0
 
 for yaml in examples/*.yaml; do

@@ -13,13 +13,13 @@ A standalone DSL for orchestrating Midnight blockchain transaction scenarios. Sc
 npm install --ignore-scripts
 
 # Run a scenario file
-node node_modules/tsx/dist/cli.mjs src/index.ts examples/wallet-addresses.yaml
+node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts examples/wallet-addresses.yaml
 
 # Start the interactive REPL
-node node_modules/tsx/dist/cli.mjs src/index.ts
+node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts
 
 # Convert a YAML scenario to equivalent REPL commands
-node node_modules/tsx/dist/cli.mjs src/index.ts --to-repl examples/wallet-balances.yaml
+node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts --to-repl examples/wallet-balances.yaml
 ```
 
 ---
@@ -32,14 +32,16 @@ node node_modules/tsx/dist/cli.mjs src/index.ts --to-repl examples/wallet-balanc
 | [`wallet-balances.yaml`](examples/wallet-balances.yaml) | Sync a wallet and print its NIGHT/DUST/token balances |
 | [`new-wallet.yaml`](examples/new-wallet.yaml) | Generate a fresh random wallet and print its seed phrase |
 | [`chain-tip.yaml`](examples/chain-tip.yaml) | Query the current block height from the indexer |
-| [`send-tokens.yaml`](examples/send-tokens.yaml) | Send NIGHT tokens between wallets (shielded and unshielded) |
+| [`send-tokens.yaml`](examples/send-tokens.yaml) | Send NIGHT tokens between wallets (unshielded) |
 | [`sweep.yaml`](examples/sweep.yaml) | Sweep all tokens from one wallet to another |
 | [`tx-info.yaml`](examples/tx-info.yaml) | Display interpretable fields for a submitted transaction |
 | [`designate.yaml`](examples/designate.yaml) | Register NIGHT UTXOs for DUST generation, then deregister |
+| [`wait-dust.yaml`](examples/wait-dust.yaml) | Poll until a wallet accumulates a DUST threshold |
 | [`deploy.yaml`](examples/deploy.yaml) | Deploy a compiled Compact contract |
 | [`mint.yaml`](examples/mint.yaml) | Mint fungible tokens (shielded and unshielded) |
 | [`contract.yaml`](examples/contract.yaml) | Query a contract's public ledger state |
 | [`inspect-contract.yaml`](examples/inspect-contract.yaml) | Show entry points and ZK keys for a compiled contract |
+| [`graphql.yaml`](examples/graphql.yaml) | Execute arbitrary GraphQL queries against the indexer |
 | [`expect-fail.yaml`](examples/expect-fail.yaml) | Negative testing — assert that a step fails as expected |
 
 ---
@@ -98,6 +100,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 |---|---|
 | `designate: { wallet, receiver?, name? }` | Register NIGHT UTXOs for DUST generation |
 | `dedesignate: { wallet, name? }` | Deregister all NIGHT UTXOs from DUST generation |
+| `wait: { dust: { wallet, gte } }` | Poll until a wallet's DUST balance reaches a threshold |
 
 ### Contracts
 
@@ -107,12 +110,13 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `mint: { wallet, contract, managed, amount, pool?, name?, token-name? }` | Mint fungible tokens |
 | `contract: { address, managed? }` | Query contract public ledger state |
 | `inspect-contract: { managed }` | Show entry points, ZK keys, and decoder info |
+| `graphql: { query, variables?, name? }` | Execute arbitrary GraphQL against the indexer |
 
 ### Control flow
 
 | Statement | Description |
 |---|---|
-| `sleep: <seconds>` | Pause execution |
+| `sleep: <seconds>` | Pause execution for a given number of seconds |
 | `comment: <text>` | Emit a message to the log |
 | `expect-fail: <inner-step>` | Assert that the inner step throws; fail if it succeeds |
 

@@ -17,12 +17,13 @@ import {
   NIGHT_TOKEN_ID,
   type RegisteredUtxo,
   type DustContributor,
+  type DustGeneration,
   type WalletInstance,
   type SendRequest,
   type TxProgressStage,
 }                                                         from '../core/wallet.js';
 
-export type { RegisteredUtxo, DustContributor };
+export type { RegisteredUtxo, DustContributor, DustGeneration };
 import { syncStateDirForWallet, LEVEL_DB_BASE }           from '../walletCache.js';
 import { logger }                                         from '../core/logger.js';
 
@@ -35,19 +36,6 @@ export type { SendRequest };
 export interface MintResult {
   txHash:    string;
   tokenType: string;
-}
-
-export interface DustGeneration {
-  /** Raw NIGHT units backing DUST generation (÷ 10^6 = displayed NIGHT). */
-  designated: bigint;
-  /** Raw DUST generated per day (÷ 10^15 = displayed DUST/day). */
-  ratePerDay: bigint;
-  /** Raw DUST maximum cap across all registered UTXOs (÷ 10^15 = displayed DUST). */
-  limit:      bigint;
-  /** Latest maxCapReachedAt across all registered UTXOs. */
-  fillTime:   Date;
-  /** Number of registered NIGHT UTXOs. */
-  numUtxos:   number;
 }
 
 export interface WalletBalances {
@@ -293,9 +281,9 @@ export function useWalletSync(
               shielded:               instance.balances.shielded,
               unshielded:             instance.balances.unshielded,
               dust:                   instance.balances.dust,
-              dustGeneration:         null,  // will be filled by first observable emission
-              unregisteredNightUtxos: 0,
-              registeredNightUtxos:   instance.balances.designatedUtxos,
+              dustGeneration:         instance.balances.dustGeneration,
+              unregisteredNightUtxos: instance.balances.unregisteredNightUtxos,
+              registeredNightUtxos:   instance.balances.registeredNightUtxos,
               registeredUtxoList:     instance.balances.registeredUtxoList,
               dustContributorList:    instance.balances.dustContributorList,
               dustAccruing:           null,

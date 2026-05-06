@@ -21,8 +21,9 @@ scenario:
     - inspect:
         wallet: mesonuktion
 
-    # Send 0.001 NIGHT (unshielded) from sender to receiver.
+    # Send 1.001 NIGHT (unshielded) from minuit to mesonuktion.
     # The result is bound as "tx1" for use in wait confirmed.
+    # NIGHT lives in the unshielded pool; for shielded token sends see mint.yaml.
     - send:
         name: tx1
         from: minuit

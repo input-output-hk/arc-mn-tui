@@ -1,6 +1,6 @@
 import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt, ChainTipStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
 import { ExecutionContext } from './context.js';
-import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type RegisteredUtxo, type DustContributor, type SendRequest } from '../../core/wallet.js';
+import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type RegisteredUtxo, type DustContributor, type DustGeneration, type SendRequest } from '../../core/wallet.js';
 import { isPgpArmored, decryptWithGpg } from '../../core/gpg.js';
 import { logger } from '../../core/logger.js';
 
@@ -148,12 +148,23 @@ function executeInspect(stmt: InspectStmt, ctx: ExecutionContext): void {
     }
 
     logger.info(`inspect: balances for "${w.name}"`, {
-      NIGHT_shielded:        `${formatBalance(nightShielded)} NIGHT`,
-      NIGHT_unshielded:      `${formatBalance(nightUnshielded)} NIGHT`,
-      DUST:                  `${formatBalance(w.balances.dust, 15)} DUST`,
-      DUST_generating_utxos: w.balances.designatedUtxos,
+      NIGHT_shielded:          `${formatBalance(nightShielded)} NIGHT`,
+      NIGHT_unshielded:        `${formatBalance(nightUnshielded)} NIGHT`,
+      NIGHT_unregistered:      w.balances.unregisteredNightUtxos,
+      NIGHT_registered:        w.balances.registeredNightUtxos,
+      DUST:                    `${formatBalance(w.balances.dust, 15)} DUST`,
       ...(Object.keys(otherTokens).length > 0 ? { other: otherTokens } : {}),
     });
+
+    const dg: DustGeneration | null = w.balances.dustGeneration;
+    if (dg) {
+      logger.info(`inspect: DUST generation for "${w.name}"`, {
+        designated:   `${formatBalance(dg.designated)} NIGHT (${dg.numUtxos} UTXO${dg.numUtxos !== 1 ? 's' : ''})`,
+        rate_per_day: `${formatBalance(dg.ratePerDay, 15)} DUST/day`,
+        limit:        `${formatBalance(dg.limit, 15)} DUST`,
+        fill_time:    dg.fillTime.getTime() > 0 ? dg.fillTime.toISOString().slice(0, 16) + ' UTC' : '(never)',
+      });
+    }
 
     if (w.balances.registeredUtxoList.length > 0) {
       logger.info(`inspect: registered UTXOs for "${w.name}"`, {

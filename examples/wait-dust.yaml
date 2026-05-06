@@ -11,6 +11,10 @@ scenario:
     - designate:
         wallet: minuit
 
+    # Pause briefly to let the designation transaction propagate before polling.
+    # sleep: accepts a non-negative number of seconds (integer or decimal).
+    - sleep: 30
+
     # Poll until the wallet accumulates at least 0.001 DUST (10^12 raw units).
     # DUST accrues passively on each block (~20 s on preprod).
     # If a designation transaction was just submitted above, this loop

@@ -69,16 +69,32 @@ export interface DustContributor {
   dtime: Date | undefined;
 }
 
+export interface DustGeneration {
+  /** Raw NIGHT units backing DUST generation (÷ 10^6 = displayed NIGHT). */
+  designated: bigint;
+  /** Raw DUST generated per day (÷ 10^15 = displayed DUST/day). */
+  ratePerDay: bigint;
+  /** Raw DUST maximum cap across all registered UTXOs (÷ 10^15 = displayed DUST). */
+  limit:      bigint;
+  /** Latest maxCapReachedAt across all registered UTXOs. */
+  fillTime:   Date;
+  /** Number of active dust contributor coins. */
+  numUtxos:   number;
+}
+
 export interface WalletBalances {
   /** NIGHT token ID is 64 zero hex chars; other tokens keyed by their token ID. */
-  shielded:             Record<string, bigint>;
-  unshielded:           Record<string, bigint>;
-  dust:                 bigint;
+  shielded:               Record<string, bigint>;
+  unshielded:             Record<string, bigint>;
+  dust:                   bigint;
+  dustGeneration:         DustGeneration | null;
+  /** Number of unshielded NIGHT UTXOs not yet registered for DUST generation. */
+  unregisteredNightUtxos: number;
   /** Number of unshielded NIGHT UTXOs currently registered for DUST generation. */
-  designatedUtxos:      number;
-  registeredUtxoList:   RegisteredUtxo[];
+  registeredNightUtxos:   number;
+  registeredUtxoList:     RegisteredUtxo[];
   /** All NIGHT UTXOs (from any wallet) whose DUST accrues to this wallet. */
-  dustContributorList:  DustContributor[];
+  dustContributorList:    DustContributor[];
 }
 
 // Derived keys — network-agnostic
@@ -253,6 +269,11 @@ const DUST_COST_PARAMETERS = {
   feeBlocksMargin:       5,
 };
 
+/** Yield the event loop so stdin events and Ink renders can proceed. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
 function formatNight(balances: Record<string, bigint>): string {
   const raw = balances[NIGHT_TOKEN_ID] ?? 0n;
   const major = raw / 1_000_000n;
@@ -280,12 +301,14 @@ export async function refreshSync(instance: WalletInstance): Promise<void> {
 
   const registeredUtxoList = extractRegisteredUtxos(state);
   instance.balances = {
-    shielded:            state.shielded.balances   as Record<string, bigint>,
-    unshielded:          state.unshielded.balances as Record<string, bigint>,
-    dust:                state.dust.balance(new Date()) as bigint,
-    designatedUtxos:     registeredUtxoList.length,
+    shielded:               state.shielded.balances   as Record<string, bigint>,
+    unshielded:             state.unshielded.balances as Record<string, bigint>,
+    dust:                   state.dust.balance(new Date()) as bigint,
+    dustGeneration:         extractDustGeneration(state),
+    unregisteredNightUtxos: extractUnregisteredNightCount(state),
+    registeredNightUtxos:   registeredUtxoList.length,
     registeredUtxoList,
-    dustContributorList: extractDustContributors(state),
+    dustContributorList:    extractDustContributors(state),
   };
 
   logger.info(`wait: "${instance.name}" re-synced`, {
@@ -327,6 +350,42 @@ function extractDustContributors(state: any): DustContributor[] {
     }));
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function extractDustGeneration(state: any): DustGeneration | null {
+  const nightRatio = ledger.LedgerParameters.initialParameters().dust.nightDustRatio as bigint;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const coins = ((state.dust?.availableCoinsWithFullInfo(new Date()) ?? []) as any[])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .filter((coin: any) => (coin.maxCap as bigint) > 0n);
+  if (coins.length === 0) return null;
+  let limitRaw   = 0n;
+  let ratePerDay = 0n;
+  let fillTime   = new Date(0);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  for (const coin of coins as any[]) {
+    limitRaw   += coin.maxCap as bigint;
+    ratePerDay += (coin.rate as bigint) * 86_400n;
+    const cap = coin.maxCapReachedAt as Date;
+    if (cap > fillTime) fillTime = cap;
+  }
+  return {
+    designated: nightRatio > 0n ? limitRaw / nightRatio : 0n,
+    ratePerDay,
+    limit:    limitRaw,
+    fillTime,
+    numUtxos: coins.length,
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function extractUnregisteredNightCount(state: any): number {
+  const NIGHT = NIGHT_TOKEN_ID;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return ((state.unshielded?.availableCoins ?? []) as any[])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    .filter((c: any) => c.utxo?.type === NIGHT && !c.meta?.registeredForDustGeneration).length;
+}
+
 export async function startAndSync(
   instance: WalletInstance,
   network:  NetworkConfig,
@@ -359,27 +418,32 @@ export async function startAndSync(
   if (!keystoreCache.has(network.name))
     keystoreCache.set(network.name, createKeystore(nightExternalKey, network.name));
 
+  // Yield before heavy synchronous WASM work so stdin events can drain.
+  await yieldToEventLoop();
+
   // --- Shielded wallet ---
   let restoredFromCache = false;
-  const shieldedWallet = (() => {
-    if (stateDir) {
-      const saved = loadSyncState(stateDir, 'shielded');
-      if (saved) {
-        try {
-          logger.debug(`wallet "${instance.name}": attempting shielded restore (${saved.length} chars)`);
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const w = (ShieldedWallet as any)(walletCfg).restore(saved);
-          restoredFromCache = true;
-          return w;
-        } catch (e) {
-          logger.warn(`wallet "${instance.name}": shielded state restore failed, evicting cache`, { error: String(e) });
-          evictSyncState(stateDir, 'shielded');
-        }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let shieldedWallet: any;
+  if (stateDir) {
+    const saved = loadSyncState(stateDir, 'shielded');
+    if (saved) {
+      await yieldToEventLoop();
+      try {
+        logger.debug(`wallet "${instance.name}": attempting shielded restore (${saved.length} chars)`);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        shieldedWallet = (ShieldedWallet as any)(walletCfg).restore(saved);
+        restoredFromCache = true;
+      } catch (e) {
+        logger.warn(`wallet "${instance.name}": shielded state restore failed, evicting cache`, { error: String(e) });
+        evictSyncState(stateDir, 'shielded');
       }
     }
+  }
+  if (!shieldedWallet) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return (ShieldedWallet as any)(walletCfg).startWithSecretKeys(shieldedSecretKeys);
-  })();
+    shieldedWallet = (ShieldedWallet as any)(walletCfg).startWithSecretKeys(shieldedSecretKeys);
+  }
 
   // --- Unshielded wallet ---
   const unshieldedCfg = {
@@ -387,24 +451,26 @@ export async function startAndSync(
     indexerClientConnection: walletCfg.indexerClientConnection,
     txHistoryStorage:        new InMemoryTransactionHistoryStorage(),
   };
-  const unshieldedWallet = (() => {
-    if (stateDir) {
-      const saved = loadSyncState(stateDir, 'unshielded');
-      if (saved) {
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const w = (UnshieldedWallet as any)(unshieldedCfg).restore(saved);
-          return w;
-        } catch (e) {
-          logger.warn(`wallet "${instance.name}": unshielded state restore failed, evicting cache`, { error: String(e) });
-          evictSyncState(stateDir, 'unshielded');
-        }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let unshieldedWallet: any;
+  if (stateDir) {
+    const saved = loadSyncState(stateDir, 'unshielded');
+    if (saved) {
+      await yieldToEventLoop();
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        unshieldedWallet = (UnshieldedWallet as any)(unshieldedCfg).restore(saved);
+      } catch (e) {
+        logger.warn(`wallet "${instance.name}": unshielded state restore failed, evicting cache`, { error: String(e) });
+        evictSyncState(stateDir, 'unshielded');
       }
     }
+  }
+  if (!unshieldedWallet) {
     const ks = keystoreCache.get(network.name);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return (UnshieldedWallet as any)(unshieldedCfg).startWithPublicKey(PublicKey.fromKeyStore(ks));
-  })();
+    unshieldedWallet = (UnshieldedWallet as any)(unshieldedCfg).startWithPublicKey(PublicKey.fromKeyStore(ks));
+  }
 
   // --- Dust wallet ---
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -413,24 +479,26 @@ export async function startAndSync(
     costParameters:          DUST_COST_PARAMETERS,
     indexerClientConnection: walletCfg.indexerClientConnection,
   };
-  const dustWallet = (() => {
-    if (stateDir) {
-      const saved = loadSyncState(stateDir, 'dust');
-      if (saved) {
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const w = (DustWallet as any)(dustCfg).restore(saved);
-          return w;
-        } catch (e) {
-          logger.warn(`wallet "${instance.name}": dust state restore failed, evicting cache`, { error: String(e) });
-          evictSyncState(stateDir, 'dust');
-        }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let dustWallet: any;
+  if (stateDir) {
+    const saved = loadSyncState(stateDir, 'dust');
+    if (saved) {
+      await yieldToEventLoop();
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        dustWallet = (DustWallet as any)(dustCfg).restore(saved);
+      } catch (e) {
+        logger.warn(`wallet "${instance.name}": dust state restore failed, evicting cache`, { error: String(e) });
+        evictSyncState(stateDir, 'dust');
       }
     }
+  }
+  if (!dustWallet) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return (DustWallet as any)(dustCfg).startWithSecretKey(
+    dustWallet = (DustWallet as any)(dustCfg).startWithSecretKey(
       dustSecretKey, ledger.LedgerParameters.initialParameters().dust);
-  })();
+  }
 
   if (restoredFromCache)
     logger.info(`wallet "${instance.name}": sync state restored from cache (${stateDir})`);
@@ -485,12 +553,14 @@ export async function startAndSync(
   instance.synced = true;
   const registeredUtxoList = extractRegisteredUtxos(state);
   instance.balances = {
-    shielded:            state.shielded.balances   as Record<string, bigint>,
-    unshielded:          state.unshielded.balances as Record<string, bigint>,
-    dust:                state.dust.balance(new Date()) as bigint,
-    designatedUtxos:     registeredUtxoList.length,
+    shielded:               state.shielded.balances   as Record<string, bigint>,
+    unshielded:             state.unshielded.balances as Record<string, bigint>,
+    dust:                   state.dust.balance(new Date()) as bigint,
+    dustGeneration:         extractDustGeneration(state),
+    unregisteredNightUtxos: extractUnregisteredNightCount(state),
+    registeredNightUtxos:   registeredUtxoList.length,
     registeredUtxoList,
-    dustContributorList: extractDustContributors(state),
+    dustContributorList:    extractDustContributors(state),
   };
 
   logger.info(`wallet "${instance.name}": synced after ${emissionCount} state emission(s)`, {
@@ -1228,13 +1298,15 @@ export async function waitForDustBalance(
   const registeredUtxoList = extractRegisteredUtxos(state as any); // eslint-disable-line @typescript-eslint/no-explicit-any
   instance.balances = {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    shielded:            (state as any).shielded.balances   as Record<string, bigint>,
+    shielded:               (state as any).shielded.balances   as Record<string, bigint>,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    unshielded:          (state as any).unshielded.balances as Record<string, bigint>,
-    dust:                balance,
-    designatedUtxos:     registeredUtxoList.length,
+    unshielded:             (state as any).unshielded.balances as Record<string, bigint>,
+    dust:                   balance,
+    dustGeneration:         extractDustGeneration(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
+    unregisteredNightUtxos: extractUnregisteredNightCount(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
+    registeredNightUtxos:   registeredUtxoList.length,
     registeredUtxoList,
-    dustContributorList: extractDustContributors(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
+    dustContributorList:    extractDustContributors(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
   };
 
   logger.info(`wait: "${instance.name}" DUST balance reached threshold`, {
