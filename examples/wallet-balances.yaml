@@ -6,7 +6,12 @@ scenario:
         file: scenario.jsonl
         fileLevel: debug
     - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
     - import: ./networks/preprod.yaml
+    - wait:
+        synced: bob
+    - inspect:
+        wallet: bob
     - wait:
         synced: alice
     - inspect:

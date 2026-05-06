@@ -11,6 +11,24 @@ Both tools share the same wallet core (`src/core/`) and sync-state cache, so a w
 
 ## Quick start
 
+### With Nix (recommended)
+
+```bash
+# TUI — from a cloned repo or directly from GitHub
+nix run .
+nix run github:input-output-hk/arc-mn-tui
+
+# DSL — run a scenario file or start the interactive REPL
+nix run .#dsl -- examples/wallet-addresses.yaml
+nix run github:input-output-hk/arc-mn-tui#dsl -- examples/wallet-addresses.yaml
+nix run .#dsl
+```
+
+> **Note:** arguments after `--` are passed to the app. The `contracts/` artifacts
+> needed for minting are bundled inside the Nix package.
+
+### Without Nix
+
 ```bash
 npm install --ignore-scripts
 
