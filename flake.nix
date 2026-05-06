@@ -1,5 +1,5 @@
 {
-  description = "Development environment for Midnight TUI";
+  description = "Development environment for Midnight TX DSL";
 
   inputs = {
     nixpkgs.url = "github:Nixos/nixpkgs/nixos-unstable";
@@ -16,71 +16,15 @@
           };
         };
 
-        mn-tui = pkgs.buildNpmPackage {
-          pname    = "mn-tui";
-          version  = "0.2.0";
-          src      = ./.;
-
-          # Recompute with: nix run nixpkgs#prefetch-npm-deps -- package-lock.json
-          npmDepsHash = "sha256-4/8uQUwDFO6vPMFg5CDuoKBABjkF8APbiNJZ2iflvPc=";
-
-          # The lock file has an unresolvable smoldot peer-dep conflict inherited
-          # from @substrate/connect (a transitive dep of the Midnight SDK).
-          # --legacy-peer-deps suppresses the ERESOLVE error without changing
-          # which packages are actually installed.
-          npmFlags = [ "--legacy-peer-deps" ];
-
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-
-          # No tsc build step: we run the TypeScript source directly via tsx
-          # (same as `npm start`).  tsc with moduleResolution=Bundler does not
-          # emit `with { type: "json" }` import attributes, which Node 22+ requires
-          # for JSON imports in ESM; tsx's loader handles them transparently.
-          dontNpmBuild = true;
-
-          # Install layout:
-          #   $out/lib/mn-tui/src/          TypeScript source (tsx entry: src/index.tsx)
-          #   $out/lib/mn-tui/contracts/    built-in fungible-token contract (import.meta.url-relative)
-          #   $out/lib/mn-tui/node_modules/ runtime + tsx from devDependencies
-          #   $out/lib/mn-tui/package.json  needed by Node ESM resolution
-          #   $out/lib/mn-tui/tsconfig.json needed by tsx
-          #   $out/bin/mn-tui               wrapper → tsx src/index.tsx
-          installPhase = ''
-            runHook preInstall
-
-            local libdir="$out/lib/mn-tui"
-            mkdir -p "$libdir"
-            cp -r src          "$libdir/"
-            cp -r contracts    "$libdir/"
-            cp -r node_modules "$libdir/"
-            cp    package.json "$libdir/"
-            cp    tsconfig.json "$libdir/"
-
-            mkdir -p "$out/bin"
-            makeWrapper "$libdir/node_modules/.bin/tsx" "$out/bin/mn-tui" \
-              --add-flags "$libdir/src/index.tsx"
-
-            runHook postInstall
-          '';
-        };
-
       in
       {
-        packages.mn-tui  = mn-tui;
-        packages.default = mn-tui;
-
-        apps.mn-tui  = flake-utils.lib.mkApp { drv = mn-tui; };
-        apps.default = flake-utils.lib.mkApp { drv = mn-tui; };
-
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
-            claude-code
-            gh
             nodejs_24
           ];
 
           shellHook = ''
-            export PS1="\n\[\033[1;32m\][nix develop:\w]\$\[\033[0m\] "
+            export PS1=$(printf '\n\001\033[1;32m\002[nix develop:\\w]\\$\001\033[0m\002 ')
             # Local npm prefix to avoid sudo
             export NPM_CONFIG_PREFIX="$PWD/.npm-global"
             export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"

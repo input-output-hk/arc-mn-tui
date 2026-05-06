@@ -3,6 +3,10 @@ import React from 'react';
 import {render} from 'ink';
 import App from './App.js';
 import {WalletProvider} from './hooks/useWallet.js';
+import {logger} from './logger.js';
+
+// Configure the logger to write to a file before any rendering begins.
+logger.setPath('mn-tui.log');
 
 // Print a startup indicator on the normal screen while modules load.
 // This line executes as soon as the entry point is parsed, so it appears

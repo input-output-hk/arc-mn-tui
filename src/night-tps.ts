@@ -1,4 +1,5 @@
 #!/usr/bin/env tsx
+// @deprecated night-tps.ts is superseded by DSL load-testing scenarios. Will be removed in a future release.
 /**
  * night-tps.ts — Midnight NIGHT transfer TPS proof-of-viability
  *

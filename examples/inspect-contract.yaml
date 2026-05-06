@@ -1,0 +1,10 @@
+scenario:
+  name: inspect-contract
+  steps:
+    - logging:
+        consoleLevel: info
+
+    # Show entry points, ZK key files, and whether the contract exports a
+    # ledger() decoder function.  No wallet or network connection is required.
+    - inspect-contract:
+        managed: ./contracts/managed/fungible-token

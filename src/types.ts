@@ -1,4 +1,16 @@
 // ---------------------------------------------------------------------------
+// Shared types — used by both the TUI and, where relevant, the DSL.
+// Network types are authoritative in core/network.ts; re-exported here for
+// backwards compatibility so existing TUI imports don't need changing.
+// ---------------------------------------------------------------------------
+
+export type { NetworkName, NetworkConfig } from './core/network.js';
+export { DEFAULT_NETWORK_CONFIG, NETWORK_DEFAULTS, buildNetworkConfig } from './core/network.js';
+
+// Re-export SendRequest so types.ts remains the single import point for TUI screens.
+export type { SendRequest } from './core/wallet.js';
+
+// ---------------------------------------------------------------------------
 // Screen identifiers
 // ---------------------------------------------------------------------------
 
@@ -12,47 +24,6 @@ export type Screen =
   | 'designate'
   | 'keys'
   | 'logs';
-
-// ---------------------------------------------------------------------------
-// Network configuration
-// ---------------------------------------------------------------------------
-
-export type NetworkName = 'mainnet' | 'preprod' | 'preview' | 'undeployed';
-
-export interface NetworkConfig {
-  name:           NetworkName;
-  nodeUrl:        string;
-  indexerUrl:     string;
-  proofServerUrl: string;
-}
-
-export const NETWORK_DEFAULTS: Record<NetworkName, Omit<NetworkConfig, 'name'>> = {
-  mainnet:    {
-    nodeUrl:        'https://rpc.mainnet.midnight.network',
-    indexerUrl:     'https://indexer.mainnet.midnight.network/api/v4/graphql',
-    proofServerUrl: 'http://localhost:6300',
-  },
-  preprod:    {
-    nodeUrl:        'https://rpc.preprod.midnight.network',
-    indexerUrl:     'https://indexer.preprod.midnight.network/api/v4/graphql',
-    proofServerUrl: 'https://proof-server.preprod.midnight.network',
-  },
-  preview:    {
-    nodeUrl:        'https://rpc.preview.midnight.network',
-    indexerUrl:     'https://indexer.preview.midnight.network/api/v4/graphql',
-    proofServerUrl: 'https://proof-server.preview.midnight.network',
-  },
-  undeployed: {
-    nodeUrl:        'http://localhost:9944',
-    indexerUrl:     'http://localhost:8088/api/v4/graphql',
-    proofServerUrl: 'http://localhost:6300',
-  },
-};
-
-export const DEFAULT_NETWORK_CONFIG: NetworkConfig = {
-  name: 'undeployed',
-  ...NETWORK_DEFAULTS['undeployed'],
-};
 
 // ---------------------------------------------------------------------------
 // Token / wallet types
@@ -89,11 +60,11 @@ export interface NodeState {
   blockHash:     string;
   currentSlot:   number;
   epochIndex:    number;
-  msUntilEpoch:  number;   // milliseconds until the next epoch boundary
+  msUntilEpoch:  number;
   synced:        boolean;
   peers:         number;
   rpcUrl:        string;
-  indexerHeight: number;   // latest block the indexer has processed; 0 = not yet known
+  indexerHeight: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,9 +73,9 @@ export interface NodeState {
 
 export interface DustState {
   accrued:        bigint;
-  designated:     bigint;   // NIGHT designated for DUST generation
-  generationRate: bigint;   // DUST per epoch
-  nextEpoch:      number;   // block height of next DUST drop
+  designated:     bigint;
+  generationRate: bigint;
+  nextEpoch:      number;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,9 +96,6 @@ export interface SendParams {
   amount:    string;
   token:     TokenKind;
 }
-
-// Re-exported for convenience; canonical definition is in useWalletSync.
-export type { SendRequest } from './hooks/useWalletSync.js';
 
 export interface MintParams {
   contractAddress: string;

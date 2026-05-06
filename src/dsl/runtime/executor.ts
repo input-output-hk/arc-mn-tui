@@ -1,0 +1,553 @@
+import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt, ChainTipStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
+import { ExecutionContext } from './context.js';
+import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type RegisteredUtxo, type DustContributor, type DustGeneration, type SendRequest } from '../../core/wallet.js';
+import { isPgpArmored, decryptWithGpg } from '../../core/gpg.js';
+import { logger } from '../../core/logger.js';
+
+// ---------------------------------------------------------------------------
+// Scenario executor
+// ---------------------------------------------------------------------------
+
+export async function executeScenario(scenario: Scenario): Promise<void> {
+  const ctx = new ExecutionContext();
+  logger.info(`scenario: ${scenario.name}`);
+  for (const stmt of scenario.steps) {
+    await executeStmt(stmt, ctx);
+  }
+}
+
+export async function executeStmt(stmt: Stmt, ctx: ExecutionContext): Promise<void> {
+  switch (stmt.kind) {
+    case 'logging':          return executeLogging(stmt);
+    case 'config':           return executeConfig(stmt, ctx);
+    case 'wallet':           return executeWallet(stmt, ctx);
+    case 'comment':          return executeComment(stmt);
+    case 'inspect':          return executeInspect(stmt, ctx);
+    case 'send':             return executeSend(stmt, ctx);
+    case 'designate':        return executeDesignate(stmt, ctx);
+    case 'dedesignate':      return executeDedesignate(stmt, ctx);
+    case 'deploy':           return executeDeploy(stmt, ctx);
+    case 'mint':             return executeMint(stmt, ctx);
+    case 'contract':         return executeContract(stmt, ctx);
+    case 'wait':             return executeWait(stmt, ctx);
+    case 'sleep':            return executeSleep(stmt);
+    case 'chain-tip':        return executeChainTip(stmt, ctx);
+    case 'new-wallet':       return executeNewWallet(stmt, ctx);
+    case 'sweep':            return executeSweep(stmt, ctx);
+    case 'tx-info':          return executeTxInfo(stmt, ctx);
+    case 'expect-fail':      return executeExpectFail(stmt, ctx);
+    case 'inspect-contract': return executeInspectContract(stmt);
+    case 'graphql':          return executeGraphql(stmt, ctx);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// logging
+// ---------------------------------------------------------------------------
+
+function executeLogging(stmt: LoggingStmt): void {
+  logger.configure({
+    consoleLevel: stmt.consoleLevel,
+    file:         stmt.file,
+    fileLevel:    stmt.fileLevel,
+  });
+  logger.debug('logging configured', {
+    consoleLevel: stmt.consoleLevel,
+    file:         stmt.file,
+    fileLevel:    stmt.fileLevel,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// config
+// ---------------------------------------------------------------------------
+
+function executeConfig(stmt: ConfigStmt, ctx: ExecutionContext): void {
+  if (stmt.network) {
+    // Switching network resets to that network's defaults, then applies any
+    // accompanying URL overrides in the same statement.
+    ctx.setNetwork(stmt.network, {
+      nodeUrl:        stmt.nodeUrl,
+      indexerUrl:     stmt.indexerUrl,
+      proofServerUrl: stmt.proofServerUrl,
+    });
+  } else if (stmt.nodeUrl || stmt.indexerUrl || stmt.proofServerUrl) {
+    // URL-only override: patch the current network config without resetting
+    // the other URLs to their defaults.
+    if (stmt.nodeUrl)        ctx.network = { ...ctx.network, nodeUrl:        stmt.nodeUrl };
+    if (stmt.indexerUrl)     ctx.network = { ...ctx.network, indexerUrl:     stmt.indexerUrl };
+    if (stmt.proofServerUrl) ctx.network = { ...ctx.network, proofServerUrl: stmt.proofServerUrl };
+  } else {
+    return;
+  }
+  logger.info(`config: network=${ctx.network.name}`, {
+    indexer: ctx.network.indexerUrl,
+    relay:   ctx.network.nodeUrl,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// wallet — derives keys only; addresses are computed on demand per network
+// ---------------------------------------------------------------------------
+
+async function executeWallet(stmt: WalletStmt, ctx: ExecutionContext): Promise<void> {
+  let mnemonic = stmt.mnemonic;
+  if (isPgpArmored(mnemonic)) {
+    logger.info(`wallet: decrypting mnemonic for "${stmt.name}" via gpg-agent`);
+    mnemonic = await decryptWithGpg(mnemonic);
+  }
+  const instance = await deriveKeys(stmt.name, mnemonic, stmt.cachePaths);
+  ctx.addWallet(instance);
+  logger.info(`wallet: loaded "${stmt.name}"`);
+}
+
+// ---------------------------------------------------------------------------
+// comment
+// ---------------------------------------------------------------------------
+
+function executeComment(stmt: CommentStmt): void {
+  logger.info(`# ${stmt.message}`);
+}
+
+// ---------------------------------------------------------------------------
+// inspect
+// ---------------------------------------------------------------------------
+
+function formatBalance(amount: bigint, decimals = 6): string {
+  const major = amount / BigInt(10 ** decimals);
+  const minor = amount % BigInt(10 ** decimals);
+  return `${major}.${String(minor).padStart(decimals, '0')}`;
+}
+
+function executeInspect(stmt: InspectStmt, ctx: ExecutionContext): void {
+  const w = ctx.getWallet(stmt.wallet);
+  const addresses = computeAddresses(w, ctx.network.name);
+
+  logger.info(`inspect: wallet "${w.name}" on ${ctx.network.name}`, {
+    unshielded: addresses.unshielded,
+    shielded:   addresses.shielded,
+    dust:       addresses.dust,
+  });
+
+  if (w.balances) {
+    const nightShielded   = w.balances.shielded[NIGHT_TOKEN_ID]   ?? 0n;
+    const nightUnshielded = w.balances.unshielded[NIGHT_TOKEN_ID] ?? 0n;
+    const otherTokens: Record<string, { shielded: string; unshielded: string }> = {};
+
+    const allTokenIds = new Set([
+      ...Object.keys(w.balances.shielded),
+      ...Object.keys(w.balances.unshielded),
+    ]);
+    for (const id of allTokenIds) {
+      if (id === NIGHT_TOKEN_ID) continue;
+      const s = w.balances.shielded[id]   ?? 0n;
+      const u = w.balances.unshielded[id] ?? 0n;
+      if (s + u > 0n) {
+        otherTokens[id] = { shielded: String(s), unshielded: String(u) };
+      }
+    }
+
+    logger.info(`inspect: balances for "${w.name}"`, {
+      NIGHT_shielded:          `${formatBalance(nightShielded)} NIGHT`,
+      NIGHT_unshielded:        `${formatBalance(nightUnshielded)} NIGHT`,
+      NIGHT_unregistered:      w.balances.unregisteredNightUtxos,
+      NIGHT_registered:        w.balances.registeredNightUtxos,
+      DUST:                    `${formatBalance(w.balances.dust, 15)} DUST`,
+      ...(Object.keys(otherTokens).length > 0 ? { other: otherTokens } : {}),
+    });
+
+    const dg: DustGeneration | null = w.balances.dustGeneration;
+    if (dg) {
+      logger.info(`inspect: DUST generation for "${w.name}"`, {
+        designated:   `${formatBalance(dg.designated)} NIGHT (${dg.numUtxos} UTXO${dg.numUtxos !== 1 ? 's' : ''})`,
+        rate_per_day: `${formatBalance(dg.ratePerDay, 15)} DUST/day`,
+        limit:        `${formatBalance(dg.limit, 15)} DUST`,
+        fill_time:    dg.fillTime.getTime() > 0 ? dg.fillTime.toISOString().slice(0, 16) + ' UTC' : '(never)',
+      });
+    }
+
+    if (w.balances.registeredUtxoList.length > 0) {
+      logger.info(`inspect: registered UTXOs for "${w.name}"`, {
+        utxos: w.balances.registeredUtxoList.map((u: RegisteredUtxo) => ({
+          amount:         `${formatBalance(u.value)} NIGHT`,
+          utxo:           `${u.intentHash}#${u.outputNo}`,
+          registered_at:  u.ctime.toISOString().slice(0, 16) + ' UTC',
+          owner:          u.owner,
+        })),
+      });
+    }
+    if (w.balances.dustContributorList.length > 0) {
+      logger.info(`inspect: DUST contributors for "${w.name}"`, {
+        contributors: w.balances.dustContributorList.map((c: DustContributor) => ({
+          amount:        `${formatBalance(c.value)} NIGHT`,
+          registered_at: c.ctime.toISOString().slice(0, 16) + ' UTC',
+          ...(c.dtime ? { spent_at: c.dtime.toISOString().slice(0, 16) + ' UTC' } : {}),
+        })),
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// send
+// ---------------------------------------------------------------------------
+
+/** Parse a decimal amount string to raw bigint units.
+ *  NIGHT uses 6 implied decimal places; all other tokens are integer. */
+function parseAmount(amountStr: string, tokenId: string): bigint {
+  const s = amountStr.trim();
+  if (tokenId !== NIGHT_TOKEN_ID) return BigInt(s);
+  const [whole, frac = ''] = s.split('.');
+  const f6 = frac.padEnd(6, '0').slice(0, 6);
+  if (!/^\d+$/.test(whole) || !/^\d*$/.test(f6))
+    throw new Error(`Invalid NIGHT amount "${amountStr}". Expected decimal, e.g. "100.5"`);
+  return BigInt(whole) * 1_000_000n + BigInt(f6);
+}
+
+/** Resolve a `to:` value: if it matches a loaded wallet name, return that
+ *  wallet's address for the given transfer type; otherwise treat as a raw
+ *  bech32 address. */
+function resolveRecipient(
+  to:   string,
+  type: 'shielded' | 'unshielded',
+  ctx:  ExecutionContext,
+): string {
+  const wallet = ctx.wallets.get(to);
+  if (!wallet) return to;
+  const addresses = computeAddresses(wallet, ctx.network.name);
+  return type === 'shielded' ? addresses.shielded : addresses.unshielded;
+}
+
+/** Resolve a token name to its canonical token ID via context bindings or the NIGHT shorthand. */
+function resolveTokenId(name: string, ctx: ExecutionContext): string {
+  if (name.toUpperCase() === 'NIGHT') return NIGHT_TOKEN_ID;
+  return ctx.resolveTokenId(name);
+}
+
+async function executeSend(stmt: SendStmt, ctx: ExecutionContext): Promise<void> {
+  const sender = ctx.getWallet(stmt.from);
+
+  if (!stmt.unshielded && !stmt.shielded)
+    throw new Error(`send: at least one of "unshielded" or "shielded" must be specified`);
+
+  const requests: SendRequest[] = [];
+
+  for (const [type, pool] of [['unshielded', stmt.unshielded], ['shielded', stmt.shielded]] as const) {
+    if (!pool) continue;
+    const toAddress = resolveRecipient(stmt.to, type, ctx);
+    for (const [tokenName, amountStr] of Object.entries(pool)) {
+      const tokenId = resolveTokenId(tokenName, ctx);
+      const amount  = parseAmount(amountStr, tokenId);
+      requests.push({ type, tokenId, amount, to: toAddress });
+    }
+  }
+
+  const txHash = await sendTokens(sender, ctx.network, requests);
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`send: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// designate / dedesignate
+// ---------------------------------------------------------------------------
+
+async function executeDesignate(stmt: DesignateStmt, ctx: ExecutionContext): Promise<void> {
+  const w = ctx.getWallet(stmt.wallet);
+
+  // Resolve optional receiver: wallet name → dust address, or pass raw bech32.
+  let receiver: string | undefined;
+  if (stmt.receiver) {
+    const rw = ctx.wallets.get(stmt.receiver);
+    receiver = rw ? computeAddresses(rw, ctx.network.name).dust : stmt.receiver;
+  }
+
+  const txHash = await designateForDust(w, ctx.network, receiver);
+
+  if (txHash !== null && stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`designate: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+async function executeDedesignate(stmt: DedesignateStmt, ctx: ExecutionContext): Promise<void> {
+  const w = ctx.getWallet(stmt.wallet);
+
+  const txHash = await dedesignateFromDust(w, ctx.network);
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`dedesignate: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// deploy
+// ---------------------------------------------------------------------------
+
+async function executeDeploy(stmt: DeployStmt, ctx: ExecutionContext): Promise<void> {
+  const w = ctx.getWallet(stmt.wallet);
+  const contractAddress = await deployManagedContract(w, ctx.network, stmt.managed, stmt.witnesses);
+  if (stmt.name) {
+    ctx.addContract(stmt.name, contractAddress);
+    logger.info(`deploy: contract bound as "${stmt.name}"`, { contractAddress });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// mint
+// ---------------------------------------------------------------------------
+
+async function executeMint(stmt: MintStmt, ctx: ExecutionContext): Promise<void> {
+  const w               = ctx.getWallet(stmt.wallet);
+  const contractAddress = ctx.resolveContract(stmt.contract);
+  const amount          = BigInt(stmt.amount);
+  if (amount <= 0n) throw new Error(`mint: amount must be positive (got ${stmt.amount})`);
+  const pool            = stmt.pool ?? 'shielded';
+
+  let txHash: string;
+  if (pool === 'unshielded') {
+    txHash = await mintUnshieldedTokens(w, ctx.network, contractAddress, stmt.managed, amount);
+    if (stmt.tokenName) {
+      // For unshielded tokens the token ID is the contract address itself.
+      ctx.addToken(stmt.tokenName, contractAddress);
+      logger.info(`mint: token type bound as "${stmt.tokenName}"`, { tokenType: contractAddress });
+    }
+  } else {
+    const result = await mintShieldedTokens(w, ctx.network, contractAddress, stmt.managed, amount);
+    txHash = result.txHash;
+    if (stmt.tokenName) {
+      ctx.addToken(stmt.tokenName, result.tokenType);
+      logger.info(`mint: token type bound as "${stmt.tokenName}"`, { tokenType: result.tokenType });
+    }
+  }
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`mint: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// contract
+// ---------------------------------------------------------------------------
+
+async function executeContract(stmt: ContractStmt, ctx: ExecutionContext): Promise<void> {
+  const address = ctx.resolveContract(stmt.address);
+  logger.info(`contract: querying state of ${address}`);
+  const state = await queryContractState(address, ctx.network, stmt.managed);
+  logger.info(`contract: state of ${address}`, state);
+}
+
+// ---------------------------------------------------------------------------
+// sleep
+// ---------------------------------------------------------------------------
+
+async function executeSleep(stmt: SleepStmt): Promise<void> {
+  logger.info(`sleep: waiting ${stmt.seconds}s`);
+  await new Promise(r => setTimeout(r, stmt.seconds * 1000));
+}
+
+// ---------------------------------------------------------------------------
+// wait
+// ---------------------------------------------------------------------------
+
+async function executeWait(stmt: WaitStmt, ctx: ExecutionContext): Promise<void> {
+  const cond = stmt.condition;
+  switch (cond.type) {
+    case 'synced': {
+      const w = ctx.getWallet(cond.wallet);
+      if (w.facade) {
+        await refreshSync(w);
+      } else {
+        await startAndSync(w, ctx.network);
+      }
+      break;
+    }
+    case 'confirmed': {
+      const tx = ctx.getTx(cond.tx);
+      logger.info(`wait: confirming transaction "${cond.tx}"`, { txHash: tx.txHash });
+      const result = await waitForConfirmation(tx.txHash, ctx.network.indexerUrl);
+      logger.info(`wait: transaction "${cond.tx}" confirmed`, {
+        txHash:      tx.txHash,
+        blockHeight: result.blockHeight,
+        status:      result.status,
+      });
+      break;
+    }
+    case 'dust-gte': {
+      const w         = ctx.getWallet(cond.wallet);
+      const threshold = parseDustAmount(cond.amount);
+      await waitForDustBalance(w, ctx.network, threshold);
+      break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// chain-tip
+// ---------------------------------------------------------------------------
+
+async function executeChainTip(_stmt: ChainTipStmt, ctx: ExecutionContext): Promise<void> {
+  logger.info(`chain-tip: querying ${ctx.network.indexerUrl}`);
+  const result = await queryChainTip(ctx.network.indexerUrl);
+  if (result.height !== null) {
+    logger.info(`chain-tip: current height`, { height: result.height, network: ctx.network.name });
+  } else {
+    logger.info(`chain-tip: response received (schema may differ)`, { data: result.raw });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// new-wallet
+// ---------------------------------------------------------------------------
+
+async function executeNewWallet(stmt: NewWalletStmt, ctx: ExecutionContext): Promise<void> {
+  const instance = await generateWallet(stmt.name);
+  ctx.addWallet(instance);
+  logger.info(`new-wallet: "${stmt.name}" created and registered (seed phrase logged above)`);
+}
+
+// ---------------------------------------------------------------------------
+// sweep
+// ---------------------------------------------------------------------------
+
+/** 0.01 NIGHT in raw units — reserved to cover unshielded NIGHT transfer fees. */
+const SWEEP_NIGHT_FEE_BUFFER = 10_000n;
+
+async function executeSweep(stmt: SweepStmt, ctx: ExecutionContext): Promise<void> {
+  const source = ctx.getWallet(stmt.from);
+
+  // Ensure the wallet is synced so we can read current balances.
+  if (!source.facade) {
+    await startAndSync(source, ctx.network);
+  } else if (!source.balances) {
+    await refreshSync(source);
+  }
+
+  const balances = source.balances!;
+  const requests: SendRequest[] = [];
+
+  // Shielded pool — fees are paid in DUST, so we can send the full amount.
+  const shieldedTo = resolveRecipient(stmt.to, 'shielded', ctx);
+  for (const [tokenId, amount] of Object.entries(balances.shielded)) {
+    if (amount > 0n) requests.push({ type: 'shielded', tokenId, amount, to: shieldedTo });
+  }
+
+  // Unshielded pool — NIGHT fees are paid in NIGHT, so leave a small buffer.
+  const unshieldedTo = resolveRecipient(stmt.to, 'unshielded', ctx);
+  for (const [tokenId, amount] of Object.entries(balances.unshielded)) {
+    if (tokenId === NIGHT_TOKEN_ID) {
+      const sendable = amount > SWEEP_NIGHT_FEE_BUFFER ? amount - SWEEP_NIGHT_FEE_BUFFER : 0n;
+      if (sendable > 0n) requests.push({ type: 'unshielded', tokenId, amount: sendable, to: unshieldedTo });
+    } else {
+      if (amount > 0n) requests.push({ type: 'unshielded', tokenId, amount, to: unshieldedTo });
+    }
+  }
+
+  if (requests.length === 0) {
+    logger.info(`sweep: wallet "${source.name}" has no tokens to sweep`);
+    return;
+  }
+
+  logger.info(`sweep: sweeping ${requests.length} token type(s) from "${source.name}" to "${stmt.to}"`);
+  const txHash = await sendTokens(source, ctx.network, requests);
+
+  if (stmt.name) {
+    ctx.addTx(stmt.name, { txHash, submittedAt: new Date() });
+    logger.info(`sweep: transaction bound as "${stmt.name}"`, { txHash });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// tx-info
+// ---------------------------------------------------------------------------
+
+async function executeTxInfo(stmt: TxInfoStmt, ctx: ExecutionContext): Promise<void> {
+  // Resolve the tx: either a named binding from ctx.txs or a raw hash.
+  let txHash: string;
+  const bound = ctx.txs.get(stmt.tx);
+  if (bound) {
+    txHash = bound.txHash;
+    logger.info(`tx-info: looking up "${stmt.tx}"`, { txHash });
+  } else {
+    txHash = stmt.tx;
+    logger.info(`tx-info: looking up raw hash`, { txHash });
+  }
+
+  const info = await queryTxInfo(txHash, ctx.network.indexerUrl);
+  if (!info) {
+    logger.info(`tx-info: transaction not found (may not be indexed yet)`, { txHash });
+    return;
+  }
+
+  logger.info(`tx-info: transaction details`, {
+    hash:        info.hash,
+    blockHeight: info.blockHeight,
+    status:      info.status,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// expect-fail
+// ---------------------------------------------------------------------------
+
+async function executeExpectFail(stmt: ExpectFailStmt, ctx: ExecutionContext): Promise<void> {
+  try {
+    await executeStmt(stmt.stmt, ctx);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (stmt.message) {
+      if (!msg.toLowerCase().includes(stmt.message.toLowerCase()))
+        throw new Error(
+          `expect-fail: error occurred but message did not match expected fragment.\n` +
+          `  Expected: "${stmt.message}"\n  Got:      "${msg}"`,
+        );
+    }
+    logger.info(`expect-fail: inner statement failed as expected`, { error: msg });
+    return;
+  }
+  // Inner statement succeeded — that's the failure mode for expect-fail.
+  throw new Error(
+    `expect-fail: inner statement succeeded, but failure was expected` +
+    (stmt.message ? ` (expected error: "${stmt.message}")` : ''),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// graphql
+// ---------------------------------------------------------------------------
+
+async function executeGraphql(stmt: GraphqlStmt, ctx: ExecutionContext): Promise<void> {
+  logger.info(`graphql: querying ${ctx.network.indexerUrl}`);
+  if (stmt.variables) logger.debug(`graphql: variables`, stmt.variables);
+
+  const response = await runGraphql(ctx.network.indexerUrl, stmt.query, stmt.variables);
+
+  if (response.errors && (response.errors as unknown[]).length > 0) {
+    logger.warn(`graphql: response contains errors`, { errors: response.errors });
+  }
+
+  logger.info(`graphql: response`, { data: response.data });
+
+  if (stmt.name) {
+    ctx.addResult(stmt.name, response.data);
+    logger.info(`graphql: result bound as "${stmt.name}"`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// inspect-contract
+// ---------------------------------------------------------------------------
+
+async function executeInspectContract(stmt: InspectContractStmt): Promise<void> {
+  logger.info(`inspect-contract: loading ${stmt.managed}`);
+  const result = await inspectContract(stmt.managed);
+  logger.info(`inspect-contract: "${result.contractName}"`, {
+    entryPoints: result.entryPoints.length > 0 ? result.entryPoints : '(none detected)',
+    zkKeyFiles:  result.zkKeyFiles.length  > 0 ? result.zkKeyFiles  : '(none found)',
+    hasLedger:   result.hasLedger,
+  });
+}

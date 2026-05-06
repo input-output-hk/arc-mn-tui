@@ -1,0 +1,48 @@
+scenario:
+  name: send-tokens
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ../local/secrets/minuit.yaml
+    - import: ../local/secrets/mesonuktion.yaml
+    - import: ../local/networks/preprod.yaml
+
+    # Sync the wallets before querying.
+    - wait:
+        synced: minuit
+    - wait:
+        synced: mesonuktion
+
+    # Inspect both wallets to see initial balances.
+    - inspect:
+        wallet: minuit
+    - inspect:
+        wallet: mesonuktion
+
+    # Send 1.001 NIGHT (unshielded) from minuit to mesonuktion.
+    # The result is bound as "tx1" for use in wait confirmed.
+    # NIGHT lives in the unshielded pool; for shielded token sends see mint.yaml.
+    - send:
+        name: tx1
+        from: minuit
+        to: mesonuktion
+        unshielded:
+          NIGHT: "1.001"
+
+    # Wait for the transaction to be included in a block.
+    - wait:
+        confirmed: tx1
+
+    # Sync the wallets before querying.
+    - wait:
+        synced: minuit
+    - wait:
+        synced: mesonuktion
+
+    # Inspect both wallets to see updated balances.
+    - inspect:
+        wallet: minuit
+    - inspect:
+        wallet: mesonuktion

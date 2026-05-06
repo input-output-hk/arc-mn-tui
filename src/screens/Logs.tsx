@@ -80,7 +80,7 @@ export default function Logs() {
         <Box gap={1}>
           <Text>New path: </Text>
           <TextInput
-            value={draft}
+            value={draft ?? ''}
             onChange={setDraft}
             onSubmit={commitRename}
           />

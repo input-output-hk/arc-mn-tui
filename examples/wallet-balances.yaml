@@ -1,0 +1,13 @@
+scenario:
+  name: wallet-balances
+  steps:
+    - logging:
+        consoleLevel: debug
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ../local/secrets/minuit.yaml
+    - import: ../local/networks/preprod.yaml
+    - wait:
+        synced: minuit
+    - inspect:
+        wallet: minuit

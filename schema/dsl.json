@@ -1,0 +1,626 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "midnight-tx-dsl",
+  "title": "Midnight TX DSL",
+  "description": "Schema for Midnight TX DSL scenario files and import files.\nScenario files have a top-level 'scenario:' key; import files are flat step arrays.",
+
+  "oneOf": [
+    { "$ref": "#/$defs/ScenarioFile" },
+    { "$ref": "#/$defs/ImportFile" }
+  ],
+
+  "$defs": {
+
+    "NetworkName": {
+      "type": "string",
+      "enum": ["mainnet", "preprod", "preview", "undeployed"]
+    },
+
+    "LogLevel": {
+      "type": "string",
+      "enum": ["trace", "debug", "info", "warn", "error"]
+    },
+
+    "TokenMap": {
+      "type": "object",
+      "description": "Map of token name / token ID to decimal amount string.",
+      "additionalProperties": { "type": ["string", "number"] }
+    },
+
+    "ScenarioFile": {
+      "type": "object",
+      "required": ["scenario"],
+      "additionalProperties": false,
+      "properties": {
+        "scenario": { "$ref": "#/$defs/Scenario" }
+      }
+    },
+
+    "ImportFile": {
+      "type": "array",
+      "description": "Flat step array used by import files (no 'scenario:' wrapper).",
+      "items": { "$ref": "#/$defs/Step" }
+    },
+
+    "Scenario": {
+      "type": "object",
+      "required": ["name", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Human-readable scenario name, used in log output."
+        },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Step" }
+        }
+      }
+    },
+
+    "Step": {
+      "description": "A single DSL statement. Each step is a YAML mapping with exactly one statement key.",
+      "oneOf": [
+        { "$ref": "#/$defs/ImportStep" },
+        { "$ref": "#/$defs/CommentStep" },
+        { "$ref": "#/$defs/LoggingStep" },
+        { "$ref": "#/$defs/ConfigStep" },
+        { "$ref": "#/$defs/WalletStep" },
+        { "$ref": "#/$defs/InspectStep" },
+        { "$ref": "#/$defs/SendStep" },
+        { "$ref": "#/$defs/DesignateStep" },
+        { "$ref": "#/$defs/DedesignateStep" },
+        { "$ref": "#/$defs/DeployStep" },
+        { "$ref": "#/$defs/MintStep" },
+        { "$ref": "#/$defs/ContractStep" },
+        { "$ref": "#/$defs/WaitStep" },
+        { "$ref": "#/$defs/SleepStep" },
+        { "$ref": "#/$defs/ChainTipStep" },
+        { "$ref": "#/$defs/NewWalletStep" },
+        { "$ref": "#/$defs/SweepStep" },
+        { "$ref": "#/$defs/TxInfoStep" },
+        { "$ref": "#/$defs/ExpectFailStep" },
+        { "$ref": "#/$defs/InspectContractStep" },
+        { "$ref": "#/$defs/GraphqlStep" }
+      ]
+    },
+
+    "ImportStep": {
+      "type": "object",
+      "required": ["import"],
+      "additionalProperties": false,
+      "properties": {
+        "import": {
+          "type": "string",
+          "description": "Relative path to a YAML import file (flat step array). Resolved relative to the importing file."
+        }
+      }
+    },
+
+    "CommentStep": {
+      "type": "object",
+      "required": ["comment"],
+      "additionalProperties": false,
+      "properties": {
+        "comment": {
+          "type": "string",
+          "description": "Emit this message to the log at INFO level."
+        }
+      }
+    },
+
+    "LoggingStep": {
+      "type": "object",
+      "required": ["logging"],
+      "additionalProperties": false,
+      "properties": {
+        "logging": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "consoleLevel": {
+              "$ref": "#/$defs/LogLevel",
+              "description": "Minimum level to print to stderr."
+            },
+            "file": {
+              "type": "string",
+              "description": "Path to a JSONL append-only log file."
+            },
+            "fileLevel": {
+              "$ref": "#/$defs/LogLevel",
+              "description": "Minimum level to write to the log file."
+            }
+          }
+        }
+      }
+    },
+
+    "ConfigStep": {
+      "type": "object",
+      "required": ["config"],
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "network": {
+              "$ref": "#/$defs/NetworkName",
+              "description": "Switch to a named network and reset endpoints to its defaults."
+            },
+            "nodeUrl": {
+              "type": "string",
+              "description": "Override the relay node URL."
+            },
+            "indexerUrl": {
+              "type": "string",
+              "description": "Override the indexer GraphQL URL."
+            },
+            "proofServerUrl": {
+              "type": "string",
+              "description": "Override the ZK proof server URL."
+            }
+          }
+        }
+      }
+    },
+
+    "WalletStep": {
+      "type": "object",
+      "required": ["wallet"],
+      "additionalProperties": false,
+      "properties": {
+        "wallet": {
+          "type": "object",
+          "required": ["name", "mnemonic"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Wallet identifier used in subsequent statements."
+            },
+            "mnemonic": {
+              "type": "string",
+              "description": "BIP39 mnemonic (24 words, space-separated). May be a PGP-armored ciphertext."
+            },
+            "cache_paths": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "level-db": {
+                  "type": "string",
+                  "description": "Directory for LevelDB private state (contract operations). ~/  is expanded."
+                },
+                "sync-state": {
+                  "type": "string",
+                  "description": "Directory for serialised shielded/unshielded/dust sync state. ~/  is expanded."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+
+    "InspectStep": {
+      "type": "object",
+      "required": ["inspect"],
+      "additionalProperties": false,
+      "properties": {
+        "inspect": {
+          "type": "object",
+          "required": ["wallet"],
+          "additionalProperties": false,
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "description": "Name of a loaded wallet to inspect."
+            }
+          }
+        }
+      }
+    },
+
+    "SendStep": {
+      "type": "object",
+      "required": ["send"],
+      "additionalProperties": false,
+      "properties": {
+        "send": {
+          "type": "object",
+          "required": ["from", "to"],
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string",
+              "description": "Source wallet name."
+            },
+            "to": {
+              "type": "string",
+              "description": "Destination wallet name or bech32 address."
+            },
+            "name": {
+              "type": "string",
+              "description": "Bind the transaction identifier under this name for 'wait confirmed'."
+            },
+            "shielded": {
+              "$ref": "#/$defs/TokenMap",
+              "description": "Tokens to send from the shielded pool. At least one of shielded/unshielded is required."
+            },
+            "unshielded": {
+              "$ref": "#/$defs/TokenMap",
+              "description": "Tokens to send from the unshielded pool. At least one of shielded/unshielded is required."
+            }
+          }
+        }
+      }
+    },
+
+    "DesignateStep": {
+      "type": "object",
+      "required": ["designate"],
+      "additionalProperties": false,
+      "properties": {
+        "designate": {
+          "type": "object",
+          "required": ["wallet"],
+          "additionalProperties": false,
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "description": "Wallet whose unregistered NIGHT UTXOs will be registered for DUST generation."
+            },
+            "receiver": {
+              "type": "string",
+              "description": "Wallet name or bech32 dust address to direct DUST accrual to. Defaults to the wallet's own dust address."
+            },
+            "name": {
+              "type": "string",
+              "description": "Bind the transaction identifier for 'wait confirmed'."
+            }
+          }
+        }
+      }
+    },
+
+    "DedesignateStep": {
+      "type": "object",
+      "required": ["dedesignate"],
+      "additionalProperties": false,
+      "properties": {
+        "dedesignate": {
+          "type": "object",
+          "required": ["wallet"],
+          "additionalProperties": false,
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "description": "Wallet whose registered NIGHT UTXOs will be deregistered from DUST generation."
+            },
+            "name": {
+              "type": "string",
+              "description": "Bind the transaction identifier for 'wait confirmed'."
+            }
+          }
+        }
+      }
+    },
+
+    "DeployStep": {
+      "type": "object",
+      "required": ["deploy"],
+      "additionalProperties": false,
+      "properties": {
+        "deploy": {
+          "type": "object",
+          "required": ["wallet", "managed"],
+          "additionalProperties": false,
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "description": "Wallet used for fee payment."
+            },
+            "managed": {
+              "type": "string",
+              "description": "Path to the managed/ directory containing contract/index.js and ZK keys."
+            },
+            "witnesses": {
+              "type": "string",
+              "description": "Optional path to a JS module exporting a witness factory function (walletProvider) => witnesses."
+            },
+            "name": {
+              "type": "string",
+              "description": "Bind the deployed contract address under this name."
+            }
+          }
+        }
+      }
+    },
+
+    "MintStep": {
+      "type": "object",
+      "required": ["mint"],
+      "additionalProperties": false,
+      "properties": {
+        "mint": {
+          "type": "object",
+          "required": ["wallet", "contract", "managed", "amount"],
+          "additionalProperties": false,
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "description": "Wallet used for fee payment."
+            },
+            "contract": {
+              "type": "string",
+              "description": "Hex contract address or named deploy binding."
+            },
+            "managed": {
+              "type": "string",
+              "description": "Path to the managed/ directory (for ZK keys and contract/index.js)."
+            },
+            "amount": {
+              "type": ["string", "number"],
+              "description": "Integer token amount to mint (no decimals)."
+            },
+            "pool": {
+              "type": "string",
+              "enum": ["shielded", "unshielded"],
+              "description": "Target pool. Defaults to 'shielded'."
+            },
+            "name": {
+              "type": "string",
+              "description": "Bind the transaction identifier for 'wait confirmed'."
+            },
+            "token-name": {
+              "type": "string",
+              "description": "Bind the resulting token type ID under this name for use in 'send'."
+            }
+          }
+        }
+      }
+    },
+
+    "ContractStep": {
+      "type": "object",
+      "required": ["contract"],
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "type": "object",
+          "required": ["address"],
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "type": "string",
+              "description": "Hex contract address or named deploy binding."
+            },
+            "managed": {
+              "type": "string",
+              "description": "If provided, the state is decoded via the contract's ledger() function. If omitted, raw state bytes are printed."
+            }
+          }
+        }
+      }
+    },
+
+    "WaitStep": {
+      "type": "object",
+      "required": ["wait"],
+      "additionalProperties": false,
+      "properties": {
+        "wait": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["synced"],
+              "additionalProperties": false,
+              "properties": {
+                "synced": {
+                  "type": "string",
+                  "description": "Sync this wallet to chain tip, or refresh balances if already running."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["confirmed"],
+              "additionalProperties": false,
+              "properties": {
+                "confirmed": {
+                  "type": "string",
+                  "description": "Poll the indexer until the named transaction appears in a block."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["dust"],
+              "additionalProperties": false,
+              "properties": {
+                "dust": {
+                  "type": "object",
+                  "required": ["wallet", "gte"],
+                  "additionalProperties": false,
+                  "description": "Poll until the wallet's DUST balance reaches or exceeds the threshold.",
+                  "properties": {
+                    "wallet": {
+                      "type": "string",
+                      "description": "Name of the wallet to monitor."
+                    },
+                    "gte": {
+                      "type": ["string", "number"],
+                      "description": "Minimum DUST amount (15 implied decimal places, e.g. \"0.001\" = 10^12 raw units)."
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+
+    "SleepStep": {
+      "type": "object",
+      "required": ["sleep"],
+      "additionalProperties": false,
+      "properties": {
+        "sleep": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Pause execution for this many seconds. Fractional values are accepted."
+        }
+      }
+    },
+
+    "ChainTipStep": {
+      "type": "object",
+      "required": ["chain-tip"],
+      "additionalProperties": false,
+      "properties": {
+        "chain-tip": {
+          "description": "Query the current block height from the indexer. Use 'null' (~) as the value.",
+          "type": "null"
+        }
+      }
+    },
+
+    "NewWalletStep": {
+      "type": "object",
+      "required": ["new-wallet"],
+      "additionalProperties": false,
+      "properties": {
+        "new-wallet": {
+          "type": "object",
+          "required": ["name"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Register the generated wallet under this name. The seed phrase is printed to the log."
+            }
+          }
+        }
+      }
+    },
+
+    "SweepStep": {
+      "type": "object",
+      "required": ["sweep"],
+      "additionalProperties": false,
+      "properties": {
+        "sweep": {
+          "type": "object",
+          "required": ["from", "to"],
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string",
+              "description": "Source wallet name."
+            },
+            "to": {
+              "type": "string",
+              "description": "Destination wallet name or bech32 address."
+            },
+            "name": {
+              "type": "string",
+              "description": "Bind the transaction identifier for 'wait confirmed'."
+            }
+          }
+        }
+      }
+    },
+
+    "TxInfoStep": {
+      "type": "object",
+      "required": ["tx-info"],
+      "additionalProperties": false,
+      "properties": {
+        "tx-info": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "tx": {
+              "type": "string",
+              "description": "Named transaction binding (from a previous send/mint/etc. with name:)."
+            },
+            "hash": {
+              "type": "string",
+              "description": "Raw hex transaction hash (alternative to 'tx')."
+            }
+          }
+        }
+      }
+    },
+
+    "ExpectFailStep": {
+      "type": "object",
+      "required": ["expect-fail"],
+      "additionalProperties": false,
+      "properties": {
+        "expect-fail": {
+          "type": "object",
+          "description": "Wraps a single inner step. Succeeds if the inner step throws; fails the scenario if the inner step succeeds. The inner step is specified by its statement key alongside an optional 'message' field.",
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "If provided, the caught error message must contain this fragment (case-insensitive)."
+            }
+          },
+          "additionalProperties": true
+        }
+      }
+    },
+
+    "InspectContractStep": {
+      "type": "object",
+      "required": ["inspect-contract"],
+      "additionalProperties": false,
+      "properties": {
+        "inspect-contract": {
+          "type": "object",
+          "required": ["managed"],
+          "additionalProperties": false,
+          "properties": {
+            "managed": {
+              "type": "string",
+              "description": "Path to the managed/ directory. Logs entry point names, ZK key files, and whether ledger() is exported."
+            }
+          }
+        }
+      }
+    },
+
+    "GraphqlStep": {
+      "type": "object",
+      "required": ["graphql"],
+      "additionalProperties": false,
+      "properties": {
+        "graphql": {
+          "type": "object",
+          "required": ["query"],
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "GraphQL query string (may be multi-line using YAML block scalar '|')."
+            },
+            "variables": {
+              "type": "object",
+              "description": "Optional variables map passed as the 'variables' field of the GraphQL request body.",
+              "additionalProperties": true
+            },
+            "name": {
+              "type": "string",
+              "description": "If provided, bind response.data under this name in the context result store."
+            }
+          }
+        }
+      }
+    }
+
+  }
+}

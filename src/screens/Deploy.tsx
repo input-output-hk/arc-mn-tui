@@ -112,6 +112,7 @@ export default function Deploy({onComplete, walletSync, onWorkInProgress}: Props
               placeholder="leave empty for none"
             />
           </Box>
+          <Text dimColor>e.g. contracts/witness-provider/fungible-token.js</Text>
           <Text dimColor>File must export: <Text color="white">default function makeWitnesses(walletProvider)</Text></Text>
           <Text dimColor>[Esc] back  [Enter] continue (empty = no witnesses)</Text>
         </Box>
