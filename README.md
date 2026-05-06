@@ -1,9 +1,11 @@
-# Midnight TX DSL
+# Midnight TUI & Transaction DSL
 
-A standalone DSL for orchestrating Midnight blockchain transaction scenarios. Scenarios are written in YAML (or entered interactively in a REPL) and executed by a TypeScript interpreter that drives the Midnight wallet SDK.
+Two complementary tools for working with the Midnight blockchain:
 
-**Primary use case**: on-chain testing of Compact smart contracts on Midnight.
-**Secondary use case**: testnet load testing via batch transaction submission.
+- **TUI** — a full-screen terminal wallet manager. Manage wallets, monitor balances, send tokens, deploy contracts, and register for DUST generation — all interactively.
+- **Transaction DSL** — a YAML scenario language and interactive REPL for scripting and automating Midnight transactions. Primary use case: on-chain testing of Compact smart contracts. Secondary: testnet load testing via batch transaction submission.
+
+Both tools share the same wallet core (`src/core/`) and sync-state cache, so a wallet synced in one is immediately usable in the other.
 
 ---
 
@@ -12,10 +14,13 @@ A standalone DSL for orchestrating Midnight blockchain transaction scenarios. Sc
 ```bash
 npm install --ignore-scripts
 
-# Run a scenario file
+# Start the interactive TUI
+node node_modules/tsx/dist/cli.mjs src/index.tsx
+
+# Run a DSL scenario file
 node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts examples/wallet-addresses.yaml
 
-# Start the interactive REPL
+# Start the DSL interactive REPL
 node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts
 
 # Convert a YAML scenario to equivalent REPL commands
@@ -24,7 +29,52 @@ node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts --to-repl examples/wallet-bala
 
 ---
 
-## Examples
+## TUI
+
+### Navigation
+
+Press **M-m** (Alt+m) to activate the menu, then a digit to switch screens:
+
+| Key | Screen | Description |
+|---|---|---|
+| `0` | Network | Configure network endpoints and view chain status |
+| `1` | Dashboard | Active wallet balances (NIGHT, DUST, tokens) and DUST generation stats |
+| `2` | Send | Send NIGHT or custom tokens (shielded or unshielded) |
+| `3` | Contract | Query a deployed contract's public ledger state |
+| `4` | Deploy | Deploy a compiled Compact contract |
+| `5` | Mint | Mint fungible tokens into the shielded or unshielded pool |
+| `6` | Designate | Register/deregister NIGHT UTXOs for DUST generation |
+| `7` | Keys | Manage wallets: create, import, unlock, delete, clear sync cache |
+| `8` | Logs | Live log viewer |
+
+Global shortcuts (active on any screen):
+
+| Shortcut | Action |
+|---|---|
+| M-m | Open/close navigation menu |
+| M-p | Pause / resume wallet sync |
+| M-q | Quit |
+
+### Wallet management
+
+The TUI stores wallets in `~/.mn-tui-config.json`. Mnemonics are encrypted with an OpenPGP symmetric passphrase (gpg-compatible). On the **Keys** screen:
+
+- `n` — generate a new random wallet (24-word BIP39)
+- `a` — import an existing wallet by pasting its mnemonic
+- `↑`/`↓` — navigate the wallet list
+- `Enter` — unlock and activate the highlighted wallet
+- `c` — clear the sync-state cache for the highlighted wallet (forces full re-sync)
+- `x` — remove the highlighted wallet
+
+### Sync-state cache
+
+Wallet state is cached at `~/.cache/mn-tx/<wallet-name>/sync-state/` (three files: `shielded.dat`, `unshielded.dat`, `dust.dat`). The TUI uses the wallet's unshielded address to locate the cache automatically. If a sync fails or balances look stale, clear the cache from the Keys screen (`c`) or delete the `.dat` files manually.
+
+---
+
+## Transaction DSL
+
+### Examples
 
 | Example | Description |
 |---|---|
@@ -44,9 +94,7 @@ node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts --to-repl examples/wallet-bala
 | [`graphql.yaml`](examples/graphql.yaml) | Execute arbitrary GraphQL queries against the indexer |
 | [`expect-fail.yaml`](examples/expect-fail.yaml) | Negative testing — assert that a step fails as expected |
 
----
-
-## Scenario structure
+### Scenario structure
 
 ```yaml
 scenario:
@@ -64,11 +112,9 @@ scenario:
 
 Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are resolved relative to the importing file's directory.
 
----
+### Statement reference
 
-## Statement reference
-
-### Network and configuration
+#### Network and configuration
 
 | Statement | Description |
 |---|---|
@@ -76,7 +122,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `config: { network, nodeUrl, indexerUrl, proofServerUrl }` | Set network endpoints |
 | `chain-tip: ~` | Query and print the current block height |
 
-### Wallets
+#### Wallets
 
 | Statement | Description |
 |---|---|
@@ -85,7 +131,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `inspect: { wallet }` | Print addresses and balances |
 | `wait: { synced: <wallet> }` | Sync wallet to chain tip (or refresh if already running) |
 
-### Transfers
+#### Transfers
 
 | Statement | Description |
 |---|---|
@@ -94,7 +140,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `wait: { confirmed: <tx-name> }` | Wait for a transaction to appear in a block |
 | `tx-info: { tx }` | Query and display transaction details |
 
-### DUST generation
+#### DUST generation
 
 | Statement | Description |
 |---|---|
@@ -102,7 +148,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `dedesignate: { wallet, name? }` | Deregister all NIGHT UTXOs from DUST generation |
 | `wait: { dust: { wallet, gte } }` | Poll until a wallet's DUST balance reaches a threshold |
 
-### Contracts
+#### Contracts
 
 | Statement | Description |
 |---|---|
@@ -112,7 +158,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `inspect-contract: { managed }` | Show entry points, ZK keys, and decoder info |
 | `graphql: { query, variables?, name? }` | Execute arbitrary GraphQL against the indexer |
 
-### Control flow
+#### Control flow
 
 | Statement | Description |
 |---|---|
@@ -120,9 +166,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `comment: <text>` | Emit a message to the log |
 | `expect-fail: <inner-step>` | Assert that the inner step throws; fail if it succeeds |
 
----
-
-## REPL
+### REPL
 
 Run without arguments to enter the interactive REPL:
 
@@ -144,7 +188,7 @@ The REPL maintains session state (wallets, named transactions, contracts) across
 
 ## Credential files
 
-Wallet secrets and network URLs are kept out of scenario files and loaded via `import:`:
+Wallet secrets and network URLs are kept out of scenario files and loaded via `import:`. Both the TUI and DSL can share the same credential files:
 
 ```
 local/
@@ -154,7 +198,7 @@ local/
     preprod.yaml        # config statement with preprod endpoints
 ```
 
-See `examples/secrets.example.yaml` for the expected shape of a secrets file.
+See `examples/secrets.example.yaml` for the expected shape of a secrets file. The `networks/` directory at the repo root contains ready-made config files for `preprod`, `preview`, and `mainnet`.
 
 ---
 
@@ -163,3 +207,4 @@ See `examples/secrets.example.yaml` for the expected shape of a secrets file.
 - Node.js 24, Nix devshell. `npm install --ignore-scripts` is required (no `/usr/bin/env` in container).
 - Tools must be invoked as `node node_modules/<pkg>/...` rather than via `.bin/` wrappers.
 - See `lessons-learned.md` for known issues and resolutions.
+- See `design-history.md` for DSL design decisions and rationale.
