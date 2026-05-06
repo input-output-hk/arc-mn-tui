@@ -50,7 +50,7 @@ scenario:
         from: bob
         to: alice
         unshielded:
-          NIGHT: "1"
+          NIGHT: "1000"
     - wait:
         confirmed: restore
 

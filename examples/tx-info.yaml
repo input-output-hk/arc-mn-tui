@@ -10,7 +10,7 @@ scenario:
     # Transaction identifiers are 33 bytes (66 hex chars) as returned by the wallet SDK;
     # 32-byte block hashes (64 hex chars) from the block explorer are also accepted.
     - tx-info:
-        hash: "0x0000000000000000000000000000000000000000000000000000000000000000000000"
+        hash: "00e42cebd59805aa4ff0b2ad4d961aaf228ccdd16cb4e82c922218caf855544312"
 
     # After a send/deploy/mint/designate step with name: <tx-name>, you can also
     # look up by the binding name rather than the raw hash:

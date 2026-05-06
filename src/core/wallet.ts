@@ -403,6 +403,22 @@ export async function startAndSync(
 
   setNetworkId(network.name);
 
+  // Auto-derive sync-state cache path if not explicitly configured.
+  // Uses the same base directory and layout as the TUI (walletCache.ts):
+  //   {XDG_CACHE_HOME|~/.cache}/mn-tui/sync-state/{network}/{address}/
+  // This means a wallet synced in the TUI is immediately fast in the DSL,
+  // and vice-versa — both tools share the same persisted state files.
+  if (!instance.cachePaths.syncState) {
+    const cacheBase = process.env['XDG_CACHE_HOME'] ?? path.join(os.homedir(), '.cache');
+    const addrs = computeAddresses(instance, network.name);
+    instance.cachePaths.syncState = path.join(
+      cacheBase, 'mn-tui', 'sync-state', network.name, addrs.unshielded,
+    );
+    logger.debug(`wallet "${instance.name}": auto-derived syncState cache`, {
+      dir: instance.cachePaths.syncState,
+    });
+  }
+
   const indexerHttpUrl   = network.indexerUrl;
   const indexerWsUrl     = toWsUrl(indexerHttpUrl) + '/ws';
   const relayURL         = new URL(toWsUrl(network.nodeUrl));
