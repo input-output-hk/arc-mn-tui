@@ -1,5 +1,5 @@
 {
-  description = "Development environment for Midnight TUI";
+  description = "Midnight TUI & Transaction DSL";
 
   inputs = {
     nixpkgs.url = "github:Nixos/nixpkgs/nixos-unstable";
@@ -11,18 +11,18 @@
       let
         pkgs = import nixpkgs {
           inherit system;
-          config = {
-            allowUnfree = true;
-          };
+          config = { allowUnfree = true; };
         };
+        node = pkgs.nodejs_24;
 
-        mn-tui = pkgs.buildNpmPackage {
-          pname    = "mn-tui";
-          version  = "0.2.0";
-          src      = ./.;
+        mn-pkg = pkgs.buildNpmPackage {
+          pname   = "midnight-tui-dsl";
+          version = "0.2.0";
+          src     = ./.;
 
-          # Recompute with: nix run nixpkgs#prefetch-npm-deps -- package-lock.json
-          npmDepsHash = "sha256-4/8uQUwDFO6vPMFg5CDuoKBABjkF8APbiNJZ2iflvPc=";
+          # Recompute with:
+          #   nix run nixpkgs#prefetch-npm-deps -- package-lock.json
+          npmDepsHash = "sha256-lgZr4n3Qdl01UYpAZ9tX5rs55tg0fCsAK4NkRczoblg=";
 
           # The lock file has an unresolvable smoldot peer-dep conflict inherited
           # from @substrate/connect (a transitive dep of the Midnight SDK).
@@ -32,19 +32,20 @@
 
           nativeBuildInputs = [ pkgs.makeWrapper ];
 
-          # No tsc build step: we run the TypeScript source directly via tsx
-          # (same as `npm start`).  tsc with moduleResolution=Bundler does not
-          # emit `with { type: "json" }` import attributes, which Node 22+ requires
-          # for JSON imports in ESM; tsx's loader handles them transparently.
+          # No tsc build step: we run TypeScript source directly via tsx.
+          # tsc with moduleResolution=Bundler does not emit `with { type: "json" }`
+          # import attributes, which Node 22+ requires for JSON imports in ESM;
+          # tsx's loader handles them transparently.
           dontNpmBuild = true;
 
           # Install layout:
-          #   $out/lib/mn-tui/src/          TypeScript source (tsx entry: src/index.tsx)
-          #   $out/lib/mn-tui/contracts/    built-in fungible-token contract (import.meta.url-relative)
-          #   $out/lib/mn-tui/node_modules/ runtime + tsx from devDependencies
+          #   $out/lib/mn-tui/src/          TypeScript source
+          #   $out/lib/mn-tui/contracts/    bundled fungible-token contract artifacts
+          #   $out/lib/mn-tui/node_modules/ runtime deps + tsx
           #   $out/lib/mn-tui/package.json  needed by Node ESM resolution
           #   $out/lib/mn-tui/tsconfig.json needed by tsx
-          #   $out/bin/mn-tui               wrapper → tsx src/index.tsx
+          #   $out/bin/mn-tui               wrapper → tsx src/index.tsx   (TUI)
+          #   $out/bin/mn-dsl               wrapper → tsx src/dsl/cli.ts  (DSL)
           installPhase = ''
             runHook preInstall
 
@@ -57,30 +58,38 @@
             cp    tsconfig.json "$libdir/"
 
             mkdir -p "$out/bin"
-            makeWrapper "$libdir/node_modules/.bin/tsx" "$out/bin/mn-tui" \
+
+            # Use node explicitly (no /usr/bin/env) to match the project's own
+            # npm scripts, which invoke tsx via its CJS entry point directly.
+            makeWrapper "${node}/bin/node" "$out/bin/mn-tui" \
+              --add-flags "$libdir/node_modules/tsx/dist/cli.mjs" \
               --add-flags "$libdir/src/index.tsx"
+
+            makeWrapper "${node}/bin/node" "$out/bin/mn-dsl" \
+              --add-flags "$libdir/node_modules/tsx/dist/cli.mjs" \
+              --add-flags "$libdir/src/dsl/cli.ts"
 
             runHook postInstall
           '';
         };
 
+        tuiApp = flake-utils.lib.mkApp { drv = mn-pkg; name = "mn-tui"; };
+        dslApp = flake-utils.lib.mkApp { drv = mn-pkg; name = "mn-dsl"; };
+
       in
       {
-        packages.mn-tui  = mn-tui;
-        packages.default = mn-tui;
+        packages.default = mn-pkg;
+        packages.mn-tui  = mn-pkg;
 
-        apps.mn-tui  = flake-utils.lib.mkApp { drv = mn-tui; };
-        apps.default = flake-utils.lib.mkApp { drv = mn-tui; };
+        apps.tui     = tuiApp;
+        apps.dsl     = dslApp;
+        apps.default = tuiApp;
 
         devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            claude-code
-            gh
-            nodejs_24
-          ];
+          buildInputs = [ node ];
 
           shellHook = ''
-            export PS1="\n\[\033[1;32m\][nix develop:\w]\$\[\033[0m\] "
+            export PS1=$(printf '\n\001\033[1;32m\002[nix develop:\\w]\\$\001\033[0m\002 ')
             # Local npm prefix to avoid sudo
             export NPM_CONFIG_PREFIX="$PWD/.npm-global"
             export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"

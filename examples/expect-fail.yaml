@@ -1,0 +1,23 @@
+scenario:
+  name: expect-fail
+  steps:
+    - logging:
+        consoleLevel: info
+    - import: ./networks/preprod.yaml
+
+    # Demonstrate negative testing: query a contract address that does not
+    # exist on the network. The inner "contract" statement will throw;
+    # expect-fail catches that and the scenario continues successfully.
+    #
+    # If the inner statement SUCCEEDS (which would be surprising), expect-fail
+    # itself throws, failing the scenario — useful for asserting that certain
+    # operations are invalid.
+    - expect-fail:
+        contract:
+          address: "0000000000000000000000000000000000000000000000000000000000000000"
+
+    # You can also assert that the error message contains a specific fragment:
+    # - expect-fail:
+    #     message: "not found"
+    #     contract:
+    #       address: "0000000000000000000000000000000000000000000000000000000000000000"

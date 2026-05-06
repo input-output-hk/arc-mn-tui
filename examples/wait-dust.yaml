@@ -1,0 +1,29 @@
+scenario:
+  name: wait-dust
+  steps:
+    - logging:
+        consoleLevel: info
+    - import: ./networks/preprod.yaml
+    - import: ./secrets/alice.yaml
+
+    # Designate the wallet's NIGHT UTXOs for DUST generation.
+    # If all UTXOs are already designated this is a no-op (no error).
+    - designate:
+        wallet: alice
+
+    # Pause briefly to let the designation transaction propagate before polling.
+    # sleep: accepts a non-negative number of seconds (integer or decimal).
+    - sleep: 30
+
+    # Poll until the wallet accumulates at least 0.001 DUST (10^12 raw units).
+    # DUST accrues passively on each block (~20 s on preprod).
+    # If a designation transaction was just submitted above, this loop
+    # naturally waits for it to confirm and for DUST to start accruing.
+    - wait:
+        dust:
+          wallet: alice
+          gte: "0.001"
+
+    # Inspect the wallet to confirm the DUST balance.
+    - inspect:
+        wallet: alice

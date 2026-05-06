@@ -1,0 +1,10 @@
+scenario:
+  name: chain-tip
+  steps:
+    - logging:
+        consoleLevel: info
+    - import: ./networks/preprod.yaml
+
+    # Query the current chain tip from the indexer.
+    # Prints the latest block height and network name.
+    - chain-tip: ~

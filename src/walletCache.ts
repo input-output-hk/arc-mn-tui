@@ -1,75 +1,113 @@
-import {readFileSync, writeFileSync, mkdirSync, unlinkSync, existsSync, renameSync} from 'fs';
-import {homedir} from 'os';
-import {join}    from 'path';
+import { existsSync, mkdirSync, renameSync, readdirSync, unlinkSync } from 'fs';
+import { homedir } from 'os';
+import { join }   from 'path';
 
-// XDG-compliant cache directory: $XDG_CACHE_HOME/mn-tui or ~/.cache/mn-tui
+// ---------------------------------------------------------------------------
+// Cache root directory (XDG-compliant)
+// ---------------------------------------------------------------------------
+
 export const CACHE_DIR = join(
   process.env['XDG_CACHE_HOME'] ?? join(homedir(), '.cache'),
   'mn-tui',
 );
 
+/** Base directory for LevelDB private state stores.
+ *  buildContractProviders in core/wallet.ts appends /{network}/{encPublicKey[:16]}. */
+export const LEVEL_DB_BASE = join(CACHE_DIR, 'level-db');
+
 // ---------------------------------------------------------------------------
-// One-time migration: move old flat layout (~/.cache/mn-tui/{network}/*.state)
-// to the new sync-state sub-tree (~/.cache/mn-tui/sync-state/{network}/*.state).
-// Safe to run multiple times — skipped if the destination already exists.
+// Sync-state path helpers
+//
+// Layout: {CACHE_DIR}/sync-state/{network}/{address}/{part}.dat
+//   where part ∈ { shielded, unshielded, dust }
+//
+// This matches the file naming used by core/wallet.ts (loadSyncState /
+// saveSyncState / evictSyncState), enabling the same wallet state files to be
+// shared between DSL scenario runs and TUI sessions.
 // ---------------------------------------------------------------------------
+
+/** Return the directory that holds shielded.dat / unshielded.dat / dust.dat
+ *  for a specific wallet on a given network. */
+export function syncStateDirForWallet(network: string, address: string): string {
+  return join(CACHE_DIR, 'sync-state', network, address);
+}
+
+// ---------------------------------------------------------------------------
+// One-time migration: move files from the old flat layouts to the new one.
+//
+// Migrated layouts (in order of age):
+//   OLD-1: {CACHE_DIR}/{network}/*.state  (pre-sub-tree)
+//   OLD-2: {CACHE_DIR}/sync-state/{network}/{address}-{part}.state  (flat-file era)
+//   NEW:   {CACHE_DIR}/sync-state/{network}/{address}/{part}.dat    (current)
+// ---------------------------------------------------------------------------
+
 const KNOWN_NETWORKS = ['mainnet', 'preprod', 'preview', 'undeployed'];
-for (const net of KNOWN_NETWORKS) {
-  const oldDir = join(CACHE_DIR, net);
-  const newDir = join(CACHE_DIR, 'sync-state', net);
-  try {
-    if (existsSync(oldDir) && !existsSync(newDir)) {
-      mkdirSync(join(CACHE_DIR, 'sync-state'), {recursive: true});
-      renameSync(oldDir, newDir);
+const KNOWN_PARTS    = ['shielded', 'unshielded', 'dust'] as const;
+type WalletPart = typeof KNOWN_PARTS[number];
+
+function migrateOldFlatRoots(): void {
+  // OLD-1: {CACHE_DIR}/{network}/ → {CACHE_DIR}/sync-state/{network}/
+  for (const net of KNOWN_NETWORKS) {
+    const oldDir = join(CACHE_DIR, net);
+    const newDir = join(CACHE_DIR, 'sync-state', net);
+    try {
+      if (existsSync(oldDir) && !existsSync(newDir)) {
+        mkdirSync(join(CACHE_DIR, 'sync-state'), { recursive: true });
+        renameSync(oldDir, newDir);
+      }
+    } catch { /* non-fatal */ }
+  }
+}
+
+function migrateOldFlatFiles(): void {
+  // OLD-2: {CACHE_DIR}/sync-state/{network}/{address}-{part}.state
+  //  → NEW: {CACHE_DIR}/sync-state/{network}/{address}/{part}.dat
+  for (const net of KNOWN_NETWORKS) {
+    const netDir = join(CACHE_DIR, 'sync-state', net);
+    if (!existsSync(netDir)) continue;
+    let entries: string[];
+    try { entries = readdirSync(netDir); } catch { continue; }
+
+    for (const filename of entries) {
+      // Match {address}-{part}.state — skip directories and .dat files.
+      if (!filename.endsWith('.state')) continue;
+      let matchedPart: WalletPart | null = null;
+      for (const part of KNOWN_PARTS) {
+        if (filename.endsWith(`-${part}.state`)) {
+          matchedPart = part;
+          break;
+        }
+      }
+      if (!matchedPart) continue;
+      const address = filename.slice(0, filename.length - `-${matchedPart}.state`.length);
+      const oldFile = join(netDir, filename);
+      const newDir  = join(netDir, address);
+      const newFile = join(newDir, `${matchedPart}.dat`);
+      try {
+        if (!existsSync(newFile)) {
+          mkdirSync(newDir, { recursive: true });
+          renameSync(oldFile, newFile);
+        } else {
+          unlinkSync(oldFile); // new file already present — remove stale old one
+        }
+      } catch { /* non-fatal */ }
     }
-  } catch { /* non-fatal */ }
-}
-
-type WalletType = 'shielded' | 'unshielded' | 'dust';
-
-function statePath(network: string, address: string, type: WalletType): string {
-  return join(CACHE_DIR, 'sync-state', network, `${address}-${type}.state`);
-}
-
-/**
- * Load a previously serialised wallet state from disk.
- * Returns null on any error (file missing, unreadable, etc.).
- */
-export function loadState(network: string, address: string, type: WalletType): string | null {
-  try {
-    return readFileSync(statePath(network, address, type), 'utf8');
-  } catch {
-    return null;
   }
 }
 
-/**
- * Delete a single cached wallet state file.
- * Swallows errors (e.g. file already absent).
- */
-export function deleteState(network: string, address: string, type: WalletType): void {
-  try { unlinkSync(statePath(network, address, type)); } catch { }
-}
+// Run migrations once when this module is first imported.
+migrateOldFlatRoots();
+migrateOldFlatFiles();
 
-/**
- * Delete all three cached state files for a wallet.
- * Useful for manual cache eviction (e.g. after a testnet genesis reset).
- */
+// ---------------------------------------------------------------------------
+// Cache eviction
+// ---------------------------------------------------------------------------
+
+/** Delete the cached sync-state files for a wallet on a given network.
+ *  Used by the Keys screen to force a full re-sync after a testnet reset. */
 export function clearWalletCache(network: string, address: string): void {
-  for (const type of ['shielded', 'unshielded', 'dust'] as WalletType[]) {
-    deleteState(network, address, type);
-  }
-}
-
-/**
- * Persist a serialised wallet state to disk.
- * Creates the network subdirectory if needed; swallows all errors (non-fatal).
- */
-export function saveState(network: string, address: string, type: WalletType, state: string): void {
-  try {
-    mkdirSync(join(CACHE_DIR, 'sync-state', network), {recursive: true});
-    writeFileSync(statePath(network, address, type), state, 'utf8');
-  } catch {
-    // swallow — cache write failure is non-fatal
+  const dir = syncStateDirForWallet(network, address);
+  for (const part of KNOWN_PARTS) {
+    try { unlinkSync(join(dir, `${part}.dat`)); } catch { /* non-fatal */ }
   }
 }

@@ -1,0 +1,37 @@
+scenario:
+  name: graphql
+  steps:
+    - logging:
+        consoleLevel: info
+    - import: ./networks/preprod.yaml
+
+    # Execute arbitrary GraphQL against the configured indexer endpoint.
+    # The full response (data + any errors) is logged.
+
+    # Query the current chain tip.
+    - graphql:
+        query: |
+          {
+            block {
+              height
+            }
+          }
+        name: tip
+
+    # Look up a specific transaction by its identifier.
+    # Replace the identifier value with a real transaction hash.
+    # - graphql:
+    #     query: |
+    #       query TX($offset: TransactionOffset!) {
+    #         transactions(offset: $offset) {
+    #           hash
+    #           block { height }
+    #           ... on RegularTransaction {
+    #             transactionResult { status }
+    #           }
+    #         }
+    #       }
+    #     variables:
+    #       offset:
+    #         identifier: "0xabcdef..."
+    #     name: tx-result

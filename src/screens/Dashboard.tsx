@@ -1,5 +1,5 @@
-import React, {useState, useEffect} from 'react';
-import {Box, Text} from 'ink';
+import React, {useState, useEffect, useMemo} from 'react';
+import {Box, Text, useInput, useStdout} from 'ink';
 import DustMonitor  from '../components/DustMonitor.js';
 import {useMidnightNode}  from '../hooks/useMidnightNode.js';
 import {useWallet}        from '../hooks/useWallet.js';
@@ -52,17 +52,11 @@ function fmtDust(raw: bigint): string {
 // The native NIGHT token is represented on-chain as 32 zero bytes.
 const NIGHT_ID = '0'.repeat(64);
 
-/**
- * Token IDs for custom contract tokens are 64-char hex strings (32 bytes).
- * The native NIGHT token is all zeros — display it as "NIGHT" and scale by 1e6.
- * Other well-known short names (tNIGHT, DUST …) also get 6-decimal scaling.
- */
 function tokenLabel(id: string): string {
   return id === NIGHT_ID ? 'NIGHT' : id;
 }
 
 function fmtAmount(id: string, raw: bigint): string {
-  // Scale by 1e6 for NIGHT and any other short/human-readable token name.
   const isHexToken = id.length >= 32 && /^[0-9a-fA-F]+$/.test(id);
   return (isHexToken && id !== NIGHT_ID) ? String(raw) : fmtNight(raw);
 }
@@ -72,10 +66,33 @@ const TYPE_W  = 12;
 // Width reserved for the token-ID column (64 hex chars + 2 padding).
 const TOKEN_W = 66;
 
+// Estimated rows consumed by everything on screen except the balance entries:
+//   App chrome (title 3 + nav 3 + paddingY×2 + footer 1 + source 1
+//               + app paddingBottom 2 + height offset 1)           = 13
+//   Chain box (border 2 + header 1 + 5 data rows)                   =  8
+//   gap                                                              =  1
+//   Wallet box (border 2 + header 1 + 4 address rows)               =  7
+//   gap                                                              =  1
+//   Balances box border + header + scroll indicators (↑ + ↓)        =  5
+//   gap                                                              =  1
+//   DUST box (worst case: border 2 + header 1 + 6 data rows)        =  9
+//                                                                   ────
+//                                                                    45
+const BALANCE_OVERHEAD_ROWS = 45;
+
+interface BalanceRow {
+  key:  string;
+  type: 'unshielded' | 'shielded';
+  tok:  string;
+  amt:  bigint;
+}
+
 export default function Dashboard({network, paused, walletSync}: Props) {
-  const {node, error: nodeError}             = useMidnightNode(network.nodeUrl, network.indexerUrl, 6_000, paused);
-  const {activeWallet, activeIndex, getMnemonic} = useWallet();
-  const [clock, setClock]                    = useState(utcTime);
+  const {stdout}                                             = useStdout();
+  const {node, error: nodeError}                            = useMidnightNode(network.nodeUrl, network.indexerUrl, 6_000, paused);
+  const {activeWallet, activeIndex, getMnemonic}            = useWallet();
+  const [clock,         setClock]                           = useState(utcTime);
+  const [balanceOffset, setBalanceOffset]                   = useState(0);
 
   const mnemonic = getMnemonic(activeIndex);
   const {synced: walletSynced, balances, error: walletError, refreshDustBalance} = walletSync;
@@ -86,11 +103,39 @@ export default function Dashboard({network, paused, walletSync}: Props) {
     return () => clearInterval(id);
   }, [paused]);
 
-  // Refresh the live dust balance whenever the chain section updates so the
-  // two sections stay in sync without an independent timer in the wallet hook.
   useEffect(() => {
     refreshDustBalance();
   }, [node]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Flat sorted list of all balance rows.
+  const allRows = useMemo((): BalanceRow[] => {
+    if (!balances) return [];
+    const rows: BalanceRow[] = [];
+    const cmp = ([a]: [string, bigint], [b]: [string, bigint]) =>
+      a === NIGHT_ID ? -1 : b === NIGHT_ID ? 1 : a.localeCompare(b);
+    for (const [tok, amt] of Object.entries(balances.unshielded).sort(cmp))
+      rows.push({key: 'u-' + tok, type: 'unshielded', tok, amt});
+    for (const [tok, amt] of Object.entries(balances.shielded).sort(cmp))
+      rows.push({key: 's-' + tok, type: 'shielded', tok, amt});
+    return rows;
+  }, [balances]);
+
+  const maxVisible = Math.max(3, stdout.rows - BALANCE_OVERHEAD_ROWS);
+
+  // Clamp offset whenever the entry count or window size changes.
+  useEffect(() => {
+    setBalanceOffset(o => Math.min(o, Math.max(0, allRows.length - maxVisible)));
+  }, [allRows.length, maxVisible]);
+
+  const canScrollUp   = balanceOffset > 0;
+  const canScrollDown = balanceOffset + maxVisible < allRows.length;
+  const visibleRows   = allRows.slice(balanceOffset, balanceOffset + maxVisible);
+
+  useInput((_, key) => {
+    if (key.upArrow)   setBalanceOffset(o => Math.max(0, o - 1));
+    if (key.downArrow) setBalanceOffset(o =>
+      Math.min(Math.max(0, allRows.length - maxVisible), o + 1));
+  });
 
   return (
     <Box flexDirection="column" gap={1}>
@@ -106,7 +151,6 @@ export default function Dashboard({network, paused, walletSync}: Props) {
           <Text color="red">⚠ {nodeError}</Text>
         ) : (
           <Box flexDirection="row">
-            {/* Left column: label + primary value */}
             <Box flexDirection="column" width={24}>
               <Text dimColor>peers   <Text color="white">{node.peers}</Text></Text>
               <Text dimColor>epoch   <Text color="white">{node.epochIndex}</Text></Text>
@@ -114,7 +158,6 @@ export default function Dashboard({network, paused, walletSync}: Props) {
               <Text dimColor>block   <Text color="white">{node.blockHeight}</Text></Text>
               <Text dimColor>indexer <Text color="white">{node.indexerHeight > 0 ? node.indexerHeight : '—'}</Text></Text>
             </Box>
-            {/* Right column: secondary values */}
             <Box flexDirection="column" flexGrow={1}>
               <Text color={node.synced ? 'green' : 'red'}>
                 {node.synced ? '● synced' : '○ syncing'}
@@ -153,12 +196,18 @@ export default function Dashboard({network, paused, walletSync}: Props) {
         <Box gap={2}>
           <Text bold color="cyan">Balances</Text>
           {activeWallet && mnemonic && (() => {
-            const indexerLag = node.indexerHeight > 0 ? node.blockHeight - node.indexerHeight : 0;
+            const indexerLag     = node.indexerHeight > 0 ? node.blockHeight - node.indexerHeight : 0;
             const indexerCurrent = indexerLag <= 5;
-            if (!walletSynced)    return <Text color="red">○ syncing</Text>;
-            if (!indexerCurrent)  return <Text color="yellow">⚠ indexer {indexerLag} blocks behind</Text>;
-            return                       <Text color="green">● synced</Text>;
+            if (!walletSynced)   return <Text color="red">○ syncing</Text>;
+            if (!indexerCurrent) return <Text color="yellow">⚠ indexer {indexerLag} blocks behind</Text>;
+            return                      <Text color="green">● synced</Text>;
           })()}
+          {allRows.length > maxVisible && (
+            <Text dimColor>
+              {balanceOffset + 1}–{Math.min(balanceOffset + maxVisible, allRows.length)} of {allRows.length}
+              {'  '}{canScrollUp ? '↑' : ' '}{canScrollDown ? '↓' : ' '}
+            </Text>
+          )}
         </Box>
 
         {walletError ? (
@@ -171,28 +220,19 @@ export default function Dashboard({network, paused, walletSync}: Props) {
           <Text dimColor>awaiting sync…</Text>
         ) : (
           <>
-            {Object.entries(balances.unshielded)
-              .sort(([a], [b]) => a === NIGHT_ID ? -1 : b === NIGHT_ID ? 1 : a.localeCompare(b))
-              .map(([tok, amt]) => (
-                <Box key={'u-' + tok} flexDirection="row">
-                  <Box width={TYPE_W}><Text dimColor>unshielded</Text></Box>
-                  <Box width={TOKEN_W}><Text color="white">{tokenLabel(tok)}</Text></Box>
-                  <Box flexGrow={1} justifyContent="flex-end">
-                    <Text color="white">{fmtAmount(tok, amt)}</Text>
-                  </Box>
+            {canScrollUp && <Text dimColor>↑ {balanceOffset} more above</Text>}
+            {visibleRows.map(({key, type, tok, amt}) => (
+              <Box key={key} flexDirection="row">
+                <Box width={TYPE_W}><Text dimColor>{type}</Text></Box>
+                <Box width={TOKEN_W}><Text color="white">{tokenLabel(tok)}</Text></Box>
+                <Box flexGrow={1} justifyContent="flex-end">
+                  <Text color="white">{fmtAmount(tok, amt)}</Text>
                 </Box>
-              ))}
-            {Object.entries(balances.shielded)
-              .sort(([a], [b]) => a === NIGHT_ID ? -1 : b === NIGHT_ID ? 1 : a.localeCompare(b))
-              .map(([tok, amt]) => (
-                <Box key={'s-' + tok} flexDirection="row">
-                  <Box width={TYPE_W}><Text dimColor>shielded</Text></Box>
-                  <Box width={TOKEN_W}><Text color="white">{tokenLabel(tok)}</Text></Box>
-                  <Box flexGrow={1} justifyContent="flex-end">
-                    <Text color="white">{fmtAmount(tok, amt)}</Text>
-                  </Box>
-                </Box>
-              ))}
+              </Box>
+            ))}
+            {canScrollDown && (
+              <Text dimColor>↓ {allRows.length - balanceOffset - maxVisible} more below</Text>
+            )}
           </>
         )}
       </Box>

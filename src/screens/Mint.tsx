@@ -67,7 +67,7 @@ export default function Mint({onComplete, walletSync, onWorkInProgress}: Props) 
 
   function handleAmountSubmit(value: string) {
     const v = value.trim();
-    if (!v || isNaN(Number(v))) return;
+    if (!v || isNaN(Number(v)) || Number(v) <= 0) return;
     setAmountStr(v);
     setStep('confirm');
   }
@@ -111,6 +111,7 @@ export default function Mint({onComplete, walletSync, onWorkInProgress}: Props) 
   return (
     <Box flexDirection="column" gap={1}>
       <Text bold color="cyan">Mint Tokens</Text>
+      <Text dimColor>Note: burning tokens is not yet supported.</Text>
 
       {step === 'type' && (
         <Box flexDirection="column" gap={1}>

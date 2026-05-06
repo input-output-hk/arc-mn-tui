@@ -1,6 +1,6 @@
 import {useState, useEffect, useRef} from 'react';
 import type {NodeState} from '../types.js';
-import {logger} from '../logger.js';
+import {logger} from '../core/logger.js';
 
 // ---------------------------------------------------------------------------
 // Helpers

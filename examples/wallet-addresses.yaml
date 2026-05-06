@@ -1,0 +1,11 @@
+scenario:
+  name: wallet-addresses
+  steps:
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - config:
+        network: preprod
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob

@@ -1,0 +1,81 @@
+scenario:
+  name: mint-tokens
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
+
+    # Sync the minting wallet.
+    - wait:
+        synced: alice
+
+    # Inspect initial balances.
+    - inspect:
+        wallet: alice
+
+    # ----------------------------------------------------------------
+    # Option A: deploy a fresh FT contract and mint into it.
+    # ----------------------------------------------------------------
+
+    # Deploy the fungible-token contract (requires compiled artifacts).
+    - deploy:
+        wallet: alice
+        managed: ./contracts/managed/fungible-token
+        witnesses: ./contracts/witness-provider/fungible-token.js
+        name: ft
+
+    # Mint 1 000 000 tokens (integer units, no decimals) to the shielded pool.
+    # The result txHash is bound as "mint1" for confirmation.
+    - mint:
+        wallet: alice
+        contract: ft
+        managed: ./contracts/managed/fungible-token
+        amount: "1000000"
+        pool: shielded
+        name: mint1
+        token-name: ft-token
+
+    - wait:
+        confirmed: mint1
+
+    # Send 10 000 of the newly minted tokens (shielded) to bob.
+    # bob is auto-synced on first use.
+    - send:
+        name: tx-send-ft
+        from: alice
+        to: bob
+        shielded:
+          ft-token: "10000"
+
+    - wait:
+        confirmed: tx-send-ft
+
+    # ----------------------------------------------------------------
+    # Option B: mint unshielded tokens to an existing contract.
+    # Replace <CONTRACT_ADDRESS> with the hex address.
+    # ----------------------------------------------------------------
+
+    # - mint:
+    #     wallet: alice
+    #     contract: <CONTRACT_ADDRESS>
+    #     managed: ./contracts/managed/fungible-token
+    #     amount: "500000"
+    #     pool: unshielded
+    #     name: mint2
+    # - wait:
+    #     confirmed: mint2
+
+    # Sync and inspect to see updated balances.
+    - wait:
+        synced: alice
+    - inspect:
+        wallet: alice
+
+    # Query the freshly deployed contract's public state to verify deployment.
+    - contract:
+        address: ft
+        managed: ./contracts/managed/fungible-token

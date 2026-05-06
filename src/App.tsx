@@ -15,7 +15,7 @@ import {loadConfig, saveConfig, buildNetworkConfig, configFileExists} from './co
 import {useWallet}                  from './hooks/useWallet.js';
 import {useWalletSync}              from './hooks/useWalletSync.js';
 import {logger}                    from './logger.js';
-import pkg                         from '../package.json';
+import pkg                         from '../package.json' assert {type: 'json'};
 
 export default function App() {
   const {exit}   = useApp();
@@ -73,7 +73,7 @@ export default function App() {
   };
 
   return (
-    <Box flexDirection="column" height={stdout.rows}>
+    <Box flexDirection="column" height={stdout.rows - 1} paddingBottom={2}>
 
       {/* Title bar */}
       <Box borderStyle="single" paddingX={1} justifyContent="space-between">

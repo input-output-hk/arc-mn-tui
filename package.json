@@ -1,20 +1,14 @@
 {
-  "name": "mn-tui",
+  "name": "midnight-tx-dsl",
   "version": "0.1.0",
-  "description": "Terminal UI for basic Midnight wallet operations",
   "type": "module",
+  "description": "DSL for orchestrating Midnight blockchain transaction scenarios",
   "scripts": {
-    "compile": "compact compile contracts/fungible-token.compact contracts/managed/fungible-token",
-    "start": "tsx src/index.tsx",
-    "dev": "tsx watch src/index.tsx",
-    "build": "tsc",
-    "typecheck": "tsc --noEmit",
-    "tps": "tsx src/night-tps.ts"
+    "build":     "node node_modules/typescript/bin/tsc",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "start":     "node node_modules/tsx/dist/cli.mjs src/index.tsx",
+    "dsl":       "node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts"
   },
-  "files": [
-    "dist/",
-    "contracts/"
-  ],
   "dependencies": {
     "@midnight-ntwrk/compact-js": "^2.5.0",
     "@midnight-ntwrk/ledger-v8": "^8.0.3",
@@ -36,12 +30,14 @@
     "ink-select-input": "^6.0.0",
     "ink-spinner": "^5.0.0",
     "ink-text-input": "^6.0.0",
+    "js-yaml": "^4.1.0",
     "openpgp": "^6.3.0",
     "react": "^18.3.1",
     "rxjs": "^7.8.2",
     "ws": "^8.20.0"
   },
   "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
     "@types/react": "^18.3.1",
     "@types/ws": "^8.18.1",

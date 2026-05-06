@@ -1,0 +1,48 @@
+scenario:
+  name: send-tokens
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
+
+    # Sync the wallets before querying.
+    - wait:
+        synced: alice
+    - wait:
+        synced: bob
+
+    # Inspect both wallets to see initial balances.
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob
+
+    # Send 1.001 NIGHT (unshielded) from alice to bob.
+    # The result is bound as "tx1" for use in wait confirmed.
+    # NIGHT lives in the unshielded pool; for shielded token sends see mint.yaml.
+    - send:
+        name: tx1
+        from: alice
+        to: bob
+        unshielded:
+          NIGHT: "1.001"
+
+    # Wait for the transaction to be included in a block.
+    - wait:
+        confirmed: tx1
+
+    # Sync the wallets before querying.
+    - wait:
+        synced: alice
+    - wait:
+        synced: bob
+
+    # Inspect both wallets to see updated balances.
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob

@@ -1,0 +1,559 @@
+# Design History
+
+This is an append-only log of design decisions for the Midnight TX DSL. Each `##` section records a design phase or revision. Earlier sections are never modified. At some point this log will be collapsed into a full design document.
+
+---
+
+## Initial Design
+
+### Goals
+
+- Standalone DSL interpreted by a TypeScript interpreter, with a REPL
+- Primary use case: orchestrating on-chain tests of Compact smart contracts on Midnight
+- Secondary use case: submitting batches of transactions for testnet load testing
+- Target network: real Midnight network (preprod/preview/mainnet)
+
+### Serialization Strategy
+
+Two surface forms over a single JSON/YAML-serializable AST:
+
+1. **Text syntax** (primary): line-oriented, REPL-friendly, indentation for blocks
+2. **YAML** (canonical serialization): for files, storage, sharing, replay
+
+Both forms parse to identical AST nodes. Files may use either form. The REPL accepts the text syntax. A session can be exported as YAML for replay.
+
+Other formats considered and rejected:
+- Pure YAML: whitespace-sensitive, multi-line blocks awkward in REPL
+- HCL: JSON-bijective and designed for infra orchestration, but unfamiliar and requires a non-trivial parser
+- S-expressions: trivially REPL-friendly and map cleanly to YAML, but less familiar to the target audience
+
+### Execution Model: Implicit Petri Net
+
+The runtime maintains a Petri net internally; users do not write Petri net syntax directly.
+
+- **Places** = named UTXOs, wallet balances, contract state slots
+- **Transitions** = transactions (consume input places, produce output places)
+- **Tokens** = coins/UTXOs present at a place
+- **`parallel:` block** = independent transitions that fire concurrently; implicit barrier at end (all branches join before continuing)
+- **`wait` statement** = block execution until a token arrives at a place (balance predicate, confirmation, block height, wallet sync)
+- **`defer:` block** = compensating arcs — cleanup transitions registered at scenario open, triggered on scenario exit (success or failure)
+- **Conflict detection**: the runtime can detect at plan time if two `parallel:` branches would consume the same UTXO
+
+### Language Constructs (Text Syntax)
+
+```
+scenario "name":
+
+  # Network configuration (can also come from a config file or CLI flags)
+  config network=preprod indexer="wss://..." proof-server="https://..."
+
+  # Wallet creation / import
+  wallet alice mnemonic="abandon abandon..."
+  wallet bob                               # ephemeral
+
+  # Faucet: fund a wallet from a known funded seed (seed loaded from --secrets file)
+  faucet -> bob amount=500 NIGHT
+
+  # Variable binding
+  let fee = 10
+
+  # Transaction submission — result bound to name (.id, .outputs, .block)
+  tx fund_bob = send 500 NIGHT from alice to bob
+
+  # Wait conditions (Petri net: token arrives at place)
+  wait confirmed fund_bob
+  wait balance bob.NIGHT >= 100
+  wait block >= 5000
+  wait synced alice
+
+  # Parallel block with implicit end-barrier
+  parallel:
+    tx t1 = call counter.increment from alice
+    tx t2 = call counter.increment from bob
+  # both t1 and t2 confirmed before continuing
+
+  # Contract operations
+  let counter = deploy Counter.contract from alice
+  tx r = call counter.increment n=5 from alice
+
+  # Loop
+  for i in range(0, 10):
+    tx = send 1 NIGHT from alice to bob
+
+  # Assertions (halt scenario on failure)
+  assert alice.balance.NIGHT >= 0
+  assert counter.state.count == 10
+
+  # Defer: cleanup runs on scenario exit even on failure
+  # Scoped to the whole scenario (not to individual blocks)
+  defer:
+    tx = send alice.balance.NIGHT NIGHT from alice to treasury
+```
+
+### YAML Canonical Form (same AST)
+
+```yaml
+scenario:
+  name: token-mint-test
+  config:
+    network: preprod
+    indexer: "wss://..."
+    proof-server: "https://..."
+  steps:
+    - wallet: { name: alice, mnemonic: "abandon abandon..." }
+    - wallet: { name: bob }
+    - faucet: { to: bob, amount: 500, token: NIGHT }
+    - let: { name: fee, value: 10 }
+    - tx: { name: fund_bob, op: send, amount: 500, token: NIGHT, from: alice, to: bob }
+    - wait: { confirmed: fund_bob }
+    - wait: { balance: "bob.NIGHT", gte: 100 }
+    - wait: { block_gte: 5000 }
+    - wait: { synced: alice }
+    - parallel:
+        - tx: { name: t1, op: call, contract: counter, method: increment, from: alice }
+        - tx: { name: t2, op: call, contract: counter, method: increment, from: bob }
+    - let: { name: counter, value: { deploy: { artifact: Counter.contract, from: alice } } }
+    - tx: { name: r, op: call, contract: counter, method: increment, args: { n: 5 }, from: alice }
+    - for: { var: i, in: { range: [0, 10] }, steps:
+        - tx: { op: send, amount: 1, token: NIGHT, from: alice, to: bob }
+      }
+    - assert: { gte: ["alice.balance.NIGHT", 0] }
+    - assert: { eq: ["counter.state.count", 10] }
+    - defer:
+        - tx: { op: send, amount: "alice.balance.NIGHT", token: NIGHT, from: alice, to: treasury }
+```
+
+### REPL Design
+
+```
+midnight-tx> wallet alice network=preprod
+[alice] Syncing... done. Balance: 1000 NIGHT
+
+midnight-tx> send 100 NIGHT from alice to "mn1abc..."
+[tx:a3f2] Building... Proving (ZK)... Submitted. Pending.
+
+midnight-tx> wait confirmed last
+[tx:a3f2] Confirmed at block 4821.
+
+midnight-tx> inspect alice
+wallet: alice | NIGHT: 900 | DUST: 42 | synced: true
+
+midnight-tx> load scenario.mnt        # parse and run a scenario file
+midnight-tx> replay scenario.yaml     # run from YAML canonical form
+midnight-tx> export last-session      # dump current session as replayable YAML
+```
+
+- `last` refers to the most recent `tx` result
+- Session state accumulates (wallets, `let` bindings, deployed contracts persist within session)
+- `export` dumps session as valid YAML scenario
+
+### Contract Artifact Handling
+
+Compiled Compact artifacts and ZK keys are assumed present at scenario start. A separate helper script/tool generates YAML metadata for a contract artifact, including:
+- Method signatures (name, argument types, return type)
+- Whether a JS witness initializer snippet is needed, and its path
+- Expected private state schema
+
+This metadata is referenced in scenarios to enable type-checking of `call` arguments at parse/plan time.
+
+### CLI Interface
+
+```bash
+midnight-tx run scenario.mnt --secrets secrets.yaml
+midnight-tx run scenario.yaml --secrets secrets.yaml
+midnight-tx repl --secrets secrets.yaml
+midnight-tx inspect-artifact Counter.contract  # generate contract YAML metadata
+```
+
+`secrets.yaml` contains the faucet wallet seed (and possibly other privileged keys). The `faucet` primitive draws from the wallet defined there.
+
+### Planned Source Layout
+
+```
+src/
+  parser/
+    lexer.ts        # tokenize text syntax
+    parser.ts       # text → AST
+    yaml.ts         # YAML ↔ AST conversion
+    ast.ts          # AST node type definitions
+  runtime/
+    executor.ts     # AST walker, async execution orchestration
+    petri.ts        # Petri net: place/transition tracking, conflict detection
+    wallet.ts       # WalletFacade lifecycle, RxJS → Promise bridging
+    providers.ts    # indexer, proof server, private state, node provider setup
+    context.ts      # execution context: variable bindings, defer stack, tx history
+  repl/
+    repl.ts         # readline loop, feeds lines to parser → executor
+    display.ts      # formatted status output
+  index.ts          # CLI entry point
+```
+
+### Resolved Design Questions
+
+| Question | Decision |
+|---|---|
+| `defer` scoping | Whole scenario only (not per-block) |
+| `parallel:` join | Implicit barrier at end of block |
+| Contract artifacts | Pre-loaded at scenario start; helper script generates YAML metadata |
+| Faucet | Built-in `faucet` primitive; seed loaded from `--secrets` CLI flag |
+| Retry on tx | Optional `retry N times` annotation on `tx` statements |
+
+### Open Design Areas
+
+**Error handling** — the interaction between `defer`, retry, and expected-failure semantics is flagged as high risk for design flaws and is deferred for a dedicated design discussion. Known requirements:
+
+- Some test scenarios expect a transaction to fail (negative testing). If it fails as expected, execution continues. If it succeeds when failure was expected, the scenario should halt/error.
+- `defer` must run even when an unexpected error aborts the scenario.
+- Retry logic on individual `tx` statements.
+- The interaction of `parallel:` barriers with partial failures (one branch fails, other succeeds) needs to be specified.
+
+---
+
+## Error Handling Design
+
+### Failure Taxonomy
+
+| Class | Examples | Retryable? |
+|---|---|---|
+| **Transient** | Network timeout, proof server overload | Yes |
+| **Rejection** | Chain rejects tx (bad args, constraint violation) | No — same tx will fail again |
+| **Assertion** | `assert` condition not met | No |
+| **DSL error** | Type error, undefined variable | No |
+
+Retry only applies to transient failures. Chain rejections are not retried regardless of `retry=N`.
+
+### Two Orthogonal Mechanisms
+
+**Mechanism 1 — trailing annotations on any fallible statement**
+
+Annotations apply to any statement involving external I/O (network, blockchain), not just `tx`. Fallible statements include: `tx`, `deploy`, `call`, `faucet`, `drain`, `let x = query ...`, `wait ... timeout=...`. Pure local operations (`let x = 5`, `assert`) are not annotatable.
+
+```
+# on_fail variants
+tx r = call counter.badMethod from alice  on_fail=continue
+# r.status == "failed", r.error.class, r.error.message; execution continues
+
+tx r = call counter.restrict from alice   on_fail=expect
+# if tx FAILS: r.status == "failed", execution continues
+# if tx SUCCEEDS: scenario halts with "expected failure, got success"
+
+# retry variants
+tx r = send 100 NIGHT from alice to bob   retry=3
+# default exponential backoff (2s → 4s → 8s, capped at 60s)
+
+tx r = send 100 NIGHT from alice to bob   retry=3 delay=5s
+# fixed delay between retries
+
+let s = query counter.publicState          retry=5 backoff=1s..30s
+# exponential backoff between 1s and 30s
+
+# wait with timeout
+wait confirmed t1  timeout=120s on_fail=continue
+```
+
+`on_fail=expect` is only meaningful for blockchain operations (testing chain rejection). It is a parse/plan-time error if applied to `wait` or `query`.
+
+**Mechanism 2 — scenario-level `defer:` block**
+
+```
+scenario "test":
+  let counter = deploy Counter.contract from alice
+  defer:
+    tx = call counter.cleanup from alice  on_fail=continue
+  # ... rest of scenario
+```
+
+- Runs at scenario exit regardless of how it exits (success, failure, assertion error)
+- `defer` steps default to `on_fail=continue` (cleanup is best-effort by default)
+- Failures within `defer` are logged but do not override the original exit reason
+- `on_fail=abort` is allowed but unusual
+
+### `drain` Primitive
+
+The primary use of `defer` is returning funds to the faucet. `drain` handles this:
+
+```
+drain alice to faucet             # send all NIGHT + unshield, return to faucet
+drain alice to "mn1abc..."        # drain to an explicit address
+drain-all to faucet               # drain all wallets in scope to faucet
+```
+
+`drain` implicitly waits for any pending txs to settle, unshields shielded NIGHT if configured, then sends the total balance. It is itself a tx (or two), so `on_fail=continue` is important in `defer`.
+
+Typical cleanup pattern:
+```
+defer:
+  drain alice to faucet   on_fail=continue
+  drain bob to faucet     on_fail=continue
+```
+
+### `parallel:` + Error Handling
+
+- **Pre-flight**: Petri net conflict check before any branch executes. If two branches share an input UTXO, fail immediately — no submissions occur.
+- **Execution**: All branches run concurrently. No cross-branch cancellation once started.
+- **Barrier**: Collects all branch results. Branches with `on_fail=continue/expect` that triggered their annotation are **not** counted as barrier failures. Unhandled failures propagate as an aggregate error.
+- **Consequence**: Transactions already submitted to the chain cannot be undone. `defer` provides the only recovery path.
+
+### Interaction Table
+
+| Construct | Scope | Purpose |
+|---|---|---|
+| `on_fail=continue` | Per-statement | Capture failure, keep going |
+| `on_fail=expect` | Per-statement (tx/call/deploy only) | Assert tx fails; halt if it doesn't |
+| `retry=N` | Per-statement | Retry transient failures N times |
+| `retry=N delay=Xs` | Per-statement | Fixed delay between retries |
+| `retry=N backoff=Xs..Ys` | Per-statement | Exponential backoff |
+| `defer:` | Whole scenario | Best-effort cleanup on any exit; steps default to `on_fail=continue` |
+| `parallel:` barrier | Block end | Collect all branch results; aggregate unhandled failures |
+
+No `try/catch`. No block-level error grouping — deferred until a concrete use case demands it.
+
+---
+
+## Implementation Phase 1: Wallet Inspection and REPL
+
+This section records design decisions made during the first implementation sprint. The focus was on two use cases: (1) deriving wallet addresses without connecting to the network, and (2) syncing a wallet and querying its balances. A REPL was also added.
+
+### Network-Agnostic Wallet Design
+
+The initial design had a `network` field on the `wallet:` statement. This was removed: BIP39 seed derivation is pure cryptography and produces the same key material regardless of network. Bech32 addresses are encoded per-network, but only when needed. The implementation caches addresses per network inside `WalletInstance.addressCache: Map<NetworkName, WalletAddresses>`.
+
+Consequence: `wallet:` statements can appear before `config network:` in a scenario, and wallets can be reused across networks within the same session.
+
+### Import Directive
+
+Scenarios support `import: <relative-path>` as a parse-time directive that inlines the contents of a flat YAML step array. Paths are resolved relative to the importing file's directory. The primary use case is separating secrets (mnemonics) from scenario logic:
+
+```
+scenarios/my-test.yaml  →  import: ../secrets.yaml
+```
+
+`secrets.yaml` is `.gitignore`d. `secrets.example.yaml` is committed with placeholder mnemonics.
+
+Import files are flat arrays of steps (no `scenario:` wrapper). They can themselves contain `import:` directives; resolution is recursive.
+
+### Logging Facility
+
+A singleton `logger` (exported from `src/logger.ts`) supports:
+- Console output to `stderr` with ANSI colour-coded level labels
+- Optional JSONL append-only file output (BigInt-safe via `safeJson`)
+- Independent level thresholds for console and file
+- Configured at runtime via the `logging:` statement:
+
+```yaml
+- logging:
+    consoleLevel: debug
+    file: scenario.jsonl
+    fileLevel: debug
+```
+
+Per-block state emissions during wallet sync are logged at `TRACE` to avoid flooding the log file. High-level lifecycle events (restore, sync started, synced) are at `INFO`. Debug detail (path checks, emission counts) is at `DEBUG`.
+
+### Wallet Sync State Caching
+
+Each wallet can specify cache directories in its `cache_paths:` YAML block:
+
+```yaml
+- wallet:
+    name: alice
+    mnemonic: "..."
+    cache_paths:
+      level-db:   ~/.cache/mn-tx/alice/level-db
+      sync-state: ~/.cache/mn-tx/alice/sync-state
+```
+
+`~/` is expanded via `os.homedir()` at key-derivation time.
+
+**sync-state**: After the first successful sync (`isSynced === true`), the shielded, unshielded, and dust sub-wallet states are serialised via `serializeState()` to `{shielded,unshielded,dust}.dat` files. On subsequent runs, `restore(saved)` is called for each sub-wallet. If restore fails (version mismatch, corruption), the bad file is evicted and the sub-wallet starts fresh.
+
+**level-db**: Reserved for contract private state (`midnight-js-level-private-state-provider`). Not yet wired up — stored in `cachePaths` for future use when contract operations are added.
+
+### REPL
+
+`npm start` (no arguments) drops into an interactive REPL with a line-oriented text syntax. A scenario file is still run with `npm start -- <file>`. The REPL maintains a persistent `ExecutionContext` across commands.
+
+Text syntax supported in the REPL:
+
+| Command | Effect |
+|---|---|
+| `import <file>` | Load and execute a YAML step file (relative to cwd) |
+| `inspect <wallet>` | Print addresses and balances |
+| `wait synced <wallet>` | Sync wallet to chain tip |
+| `config network <name>` | Set active network |
+| `config indexer\|relay\|proof <url>` | Override individual URLs |
+| `logging <level>` | Set console log level |
+| `logging file <path> [<level>]` | Enable JSONL file logging |
+| `wallet <name> <mnemonic...>` | Load a wallet |
+
+`import` is handled directly in the REPL (not via `parseTextStmt`) because it expands to multiple statements. All other commands produce a single `Stmt` routed through the same executor as scenario files.
+
+### Process Exit
+
+The WalletFacade holds open WebSocket subscriptions that keep the Node.js event loop alive indefinitely. `process.exit(0)` is called explicitly after a scenario completes or the REPL exits.
+
+---
+
+## Faucet Primitive — Removed
+
+The initial design included a `faucet` primitive for funding wallets from a known funded seed loaded via `--secrets`. This has been removed for the following reasons:
+
+1. **Not needed in practice**: The primary use case (on-chain contract testing) always starts from pre-funded wallets loaded via `import:` / `wallet:` statements. A faucet round-trip adds latency and introduces a dependency on a faucet wallet with adequate balance.
+2. **Implementable as a `send`**: Any scenario that previously needed `faucet -> bob amount=500 NIGHT` can be expressed as `send: { from: faucet, to: bob, unshielded: { NIGHT: "500" } }`, where `faucet` is a named wallet loaded from secrets. This is more explicit and follows the same pattern as all other transfers.
+3. **Simpler design**: Removing it eliminates the `--secrets` CLI flag, the faucet wallet management code, and the special-case parsing.
+
+The `drain` primitive (sweeping funds back to a faucet at cleanup) is replaced by `sweep:`, which sends all available tokens from a wallet to a specified destination.
+
+---
+
+## Implementation Phase 2: Contract Operations, Logging, and DSL Extensions
+
+### Contract Operations
+
+Three new statement types were added: `deploy`, `mint`, and `contract`.
+
+**`deploy`**: Deploys a compiled Compact contract from its `managed/` directory (containing `contract/index.js` and ZK keys). Takes an optional `witnesses:` path pointing to a JS module that exports a factory function `(walletProvider) => witnessesObject`. If omitted, `CompiledContract.withVacantWitnesses` is used. Binds the resulting contract address under an optional `name:` for use in subsequent `mint` or `contract` statements.
+
+**`mint`**: Mints fungible tokens via a deployed contract. Supports `pool: shielded` (default) and `pool: unshielded`. The shielded path returns a token type ID (`result.private.newCoins[0].type`) that differs from the contract address; this is bound via the optional `token-name:` field and stored in a separate `tokens` map in `ExecutionContext`. The unshielded path uses the contract address as the token type ID directly.
+
+**`contract`**: Queries the public ledger state of a deployed contract. With `managed:` path, the state is decoded via the compiled contract's `ledger()` function (which accepts a `ChargedState` WASM object). Without `managed:`, `contractState.data.toString()` produces a JSON string that is parsed and returned as a structured object.
+
+All three operations wrap their core SDK calls in a `withRetry` helper (2 attempts, 10-second delay) to handle transient submission errors.
+
+### Provider Assembly
+
+Contract operations require a `walletProvider` adapter (for `deployContract`/`findDeployedContract`) and a full `providers` bundle (private state, public data, ZK config, proof server). These are assembled in `buildWalletProvider()` and `buildContractProviders()` in `wallet.ts`. Key detail: `balanceTx` must call `signTransactionIntents` on both the base and balancing transactions before finalising (ported from arc-mn-tui).
+
+### Token and Contract Bindings in ExecutionContext
+
+`ExecutionContext` was extended with two new maps:
+- `contracts: Map<string, string>` — set by `deploy` (`name:`), read by `mint` and `contract`
+- `tokens: Map<string, string>` — set by `mint` (`token-name:`), read by `send`
+
+`resolveTokenId(name)` checks `tokens` first, then `contracts`, then returns the string as-is (allowing raw hex token IDs). This means a token bound via `token-name:` can be used directly in a `send` statement's shielded/unshielded pool map.
+
+### YAML Log Format
+
+Console log output was changed from inline JSON to indented YAML blocks. The `safeYaml()` function in `logger.ts` uses `js-yaml`'s `dump()` with `lineWidth: -1` (no line wrapping). The JSONL file output is unchanged. BigInt, Uint8Array, Map, and Set values are converted to serialisable forms before YAML rendering.
+
+### New DSL Statements
+
+**`comment`**: Emits a message to the log at INFO level. Useful for annotating scenario output. YAML: `- comment: "message"`. Text: `comment <message...>`.
+
+**`sleep`**: Pauses execution for a given number of seconds. Accepts fractional values. YAML: `- sleep: 30`. Text: `sleep 30`. Logs `sleep: waiting Ns` at INFO.
+
+### `inspect` DUST Generating UTXO Count
+
+The `inspect` output now includes `DUST_generating_utxos`: the count of unshielded NIGHT UTXOs with `meta.registeredForDustGeneration === true` in the synced facade state. This is populated in both `startAndSync` and `refreshSync`. A non-zero count means DUST is accruing; zero means the wallet is not designated (or has no NIGHT UTXOs).
+
+### `designate` / `dedesignate` Examples
+
+`examples/designate.yaml` demonstrates the full deregister-then-reregister cycle, using `inspect` before and after each operation to observe the DUST balance and `DUST_generating_utxos` count. The optional `to: <wallet>` field on `designate` is shown commented out.
+
+### Hash Format Detection in `waitForConfirmation`
+
+The indexer's GraphQL `transactions` query accepts two offset variants: `{ identifier: ... }` (33-byte SDK identifier, 66 hex chars) for transactions submitted via `facade.submitTransaction()`, and `{ hash: ... }` (32-byte hash, 64 hex chars) for transactions from `callTx.*`. The format is detected by checking `txHash.replace(/^0x/, '').length === 66`.
+
+### Implicit Wallet Auto-Sync
+
+**Problem**: Scenarios previously required an explicit `wait: { synced: <wallet> }` step before every transaction operation (`send`, `designate`, `dedesignate`, `deploy`, `mint`). This was verbose boilerplate — the only reason to sync first was to initialise the `WalletFacade`, which the operation itself could do.
+
+**Decision**: When a transaction function detects that `instance.facade === null` (facade never initialised), it automatically calls `startAndSync()` before proceeding. The four affected functions are `sendTokens`, `designateForDust`, `dedesignateFromDust`, and `buildWalletProvider` (used by `deploy`/`mint`/`sweep`).
+
+**What this means for scenarios**:
+- Explicit `wait: { synced: <wallet> }` before a transaction is no longer required.
+- `wait: { synced: <wallet> }` **before `inspect:`** is still required because `inspect` reads `instance.balances`, which is only populated by a sync. Auto-sync inside `inspect` itself was not added because the inspect result would be stale immediately for long-running scenarios.
+- `wait: { synced: <wallet> }` is still useful as an explicit re-sync: if a wallet's `facade` is already running (from a previous auto-sync or explicit sync), a second `wait synced` call triggers `refreshSync()` to pull the latest balances.
+
+**Rule of thumb**: Use `wait synced:` explicitly when you need fresh balances for display (`inspect`) or when you want to assert the wallet is caught up before a balance-sensitive decision. Omit it before pure transaction submissions — the runtime will sync on demand.
+
+---
+
+## Implementation Phase 3: Utility Commands and Negative Testing
+
+### New Statement Types
+
+**`chain-tip`**: Queries the indexer's `blockchainState { height }` endpoint via a raw GraphQL POST and logs the current block height. Requires no wallet or signing. YAML: `- chain-tip: ~`. Text: `chain-tip`.
+
+**`new-wallet`**: Generates a random 24-word BIP39 mnemonic via `bip39.generateMnemonic(256)`, calls `deriveKeys()` to produce a `WalletInstance`, and registers it in the context. The seed phrase is logged at INFO level — the user must save it. YAML: `- new-wallet: { name: alice }`. Text: `new-wallet alice`.
+
+**`sweep`**: Sends all available token balances from a source wallet to a destination. Shielded tokens are sent in full (fees in DUST). Unshielded NIGHT is sent minus a 0.01 NIGHT (10 000 raw-unit) fee buffer to prevent the transaction from failing due to insufficient fee funds. Unshielded non-NIGHT tokens are sent in full. If no tokens are available, the statement succeeds silently. YAML: `- sweep: { from, to, name? }`. Text: `sweep from <w> to <dest> [as <name>]`.
+
+**`tx-info`**: Queries the indexer for a transaction by named binding or raw hex hash and logs the block height and status. Uses the same `transactions(offset: { identifier: ... })` query as `waitForConfirmation`. YAML: `- tx-info: { tx }`. Text: `tx-info <tx-name-or-hash>`.
+
+**`expect-fail`**: Wraps a single inner statement and asserts that it throws. If the inner statement succeeds, `expect-fail` itself throws — failing the scenario. An optional `message:` field requires the error message to contain a given fragment (case-insensitive). Enables negative testing without special test runners. YAML: `- expect-fail: { <inner-step-key>: { ... } }`. No text syntax (uses a comment form in the REPL converter).
+
+**`inspect-contract`**: Loads a compiled Compact contract from its `managed/` directory and logs the entry points (from `Contract.prototype`), ZK key files (`.zkir`, `.key`, `.vk`), and whether a `ledger()` decoder is exported. Requires no wallet or network. YAML: `- inspect-contract: { managed }`. Text: `inspect-contract <managed-path>`.
+
+### YAML-to-REPL Converter
+
+`src/tools/yaml-to-repl.ts` exports `scenarioToRepl(scenario: Scenario): string`. Each statement type is mapped to its one-line text-syntax equivalent. Statements with no text equivalent (e.g. `expect-fail`) are emitted as `#` comment lines. Invoked via the CLI flag `--to-repl <file.yaml>`.
+
+### `sweep` Fee Buffer Rationale
+
+The 0.01 NIGHT buffer for unshielded NIGHT was chosen as a safe default: current Midnight testnet unshielded transfer fees are well below this value. The correct fee depends on transaction complexity and ledger parameters and cannot be precisely estimated without a dry run. Users who need a precise sweep should use a manual `send:` instead.
+
+---
+
+## Implementation Phase 4: DUST Balance Polling and GraphQL Command
+
+### `wait dust gte` — Poll for DUST Balance
+
+**Problem**: DUST accrues passively at a rate determined by the number of designated NIGHT UTXOs, the block time, and the chain's fee parameters. A scenario that relies on DUST for fees (e.g. shielded sends) may need to wait until a wallet has accumulated enough DUST before proceeding. Without this command, the user had to use `sleep:` with a rough estimate, or manually check balances.
+
+**Command**: `wait: { dust: { wallet: <name>, gte: <amount> } }`
+Text syntax: `wait dust <wallet> gte <amount>`
+
+**Amount format**: Decimal string with 15 implied decimal places — the same encoding as the DUST balance displayed by `inspect:`. Example: `"0.001"` = 10^12 raw DUST units.
+
+**Implementation**: `waitForDustBalance(instance, network, threshold, timeoutMs)` in `src/runtime/wallet.ts`. If the wallet has no active facade, `startAndSync` is called first. The function then subscribes to `facade.state()` via an RxJS observable and filters for `isSynced=true` states where `dust.balance(new Date()) >= threshold`. `Rx.firstValueFrom` with `Rx.timeout(timeoutMs)` (default 10 minutes) drives the poll — the facade naturally emits on each new block (~20 s on preprod), so no explicit sleep loop is needed. When the threshold is met, `instance.balances` is updated so subsequent statements see fresh values.
+
+**Timeout**: Defaults to 10 minutes. If the threshold is not reached within the timeout window, `Rx.timeout` throws a `TimeoutError`. The scenario stops at that point; users should either increase the wait time via a `sleep:` before this statement or reduce the threshold.
+
+---
+
+## Contract Call Design Sketch
+
+The `call` statement is the planned mechanism for invoking arbitrary Compact contract entry points. It generalises the existing `mint` statement to any method name with any argument list.
+
+### Proposed YAML syntax
+
+```yaml
+- call:
+    wallet: alice                                  # fee payer
+    contract: ft                                   # named deploy binding or hex address
+    managed: ./contracts/managed/fungible-token    # for ZK keys + contract/index.js
+    witnesses: ./contracts/witness-provider/ft.js  # optional, same as deploy
+    method: transfer                               # entry point name
+    args:                                          # positional args as YAML values
+      - "0xdeadbeef..."                            # Bytes<32> — hex string
+      - 1000000                                    # integer
+    name: call1                                    # optional binding for wait confirmed
+    token-name: ft-token                           # optional — binds result.private.newCoins[0].type
+```
+
+### Argument encoding
+
+YAML values are coerced to Compact types by convention:
+
+| YAML type | Compact type | Rule |
+|---|---|---|
+| Integer / quoted integer | `Field` / `Uint<N>` | Pass as `BigInt(value)` |
+| Hex string `"0x..."` or 64-hex chars | `Bytes<32>` | Decode with `Buffer.from(hex, 'hex')` → `Uint8Array` |
+| Boolean | `Boolean` | Pass as-is |
+| Array | Tuple / vector | Recurse |
+
+Compact's WASM layer performs runtime type checking; the DSL does best-effort coercion from YAML strings.
+
+### Return value binding
+
+`callTx.<method>()` returns `{ public: { txId, txHash, ... }, private: { ... } }`. The existing `name:` binding stores `txId` in `ctx.txs`. The `token-name:` binding stores `result.private.newCoins[0].type` in `ctx.tokens` (same as `mint`). Other private return fields are logged but not bound.
+
+### Implementation path
+
+`call` is a strict generalisation of `mint`. The implementation would:
+1. Call `buildWalletProvider` and `findDeployedContract` (same as `mint`).
+2. Dynamically invoke `contract.callTx[method](...args)`.
+3. Store `result.public.txId` and optionally `result.private.newCoins[0].type`.
+4. Wrap in `withRetry`.
+
+The main open question is argument encoding: should the DSL enforce types using pre-generated contract metadata (a separate `inspect-contract` output), or do best-effort coercion at runtime? The current design favours runtime coercion for simplicity, with a path to metadata-driven validation later.

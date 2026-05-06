@@ -1,0 +1,17 @@
+scenario:
+  name: new-wallet
+  steps:
+    - logging:
+        consoleLevel: info
+
+    # Generate a fresh random wallet.
+    # The 24-word seed phrase is printed to the log — save it securely!
+    # No network connection is required.
+    - new-wallet:
+        name: ephemeral
+
+    # Inspect prints the wallet's addresses on the configured network.
+    # No sync is needed for address derivation.
+    - import: ./networks/preprod.yaml
+    - inspect:
+        wallet: ephemeral

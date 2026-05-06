@@ -1,0 +1,59 @@
+scenario:
+  name: dedesignate-and-redesignate
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ./secrets/alice.yaml
+    - import: ./networks/preprod.yaml
+
+    # Sync the wallet so balances (including DUST) are current.
+    - wait:
+        synced: alice
+
+    # Inspect to record the baseline DUST balance before any changes.
+    - inspect:
+        wallet: alice
+
+    # ----------------------------------------------------------------
+    # Step 1: Deregister — stop DUST accumulation on all NIGHT UTXOs.
+    # ----------------------------------------------------------------
+    - comment: deregistering NIGHT UTXOs from DUST accumulation
+    - dedesignate:
+        wallet: alice
+        name: dedes1
+
+    - wait:
+        confirmed: dedes1
+
+    # Sync and inspect to confirm deregistration and capture final
+    # DUST balance (no more DUST will accrue until re-registered).
+    - wait:
+        synced: alice
+    - inspect:
+        wallet: alice
+
+    # ----------------------------------------------------------------
+    # Step 2: Re-register — resume DUST accumulation.
+    #
+    # Optional: use "to: <wallet-or-address>" to redirect accumulated
+    # DUST to a different receiver (e.g. a cold wallet).  Omit to
+    # direct DUST back to alice's own dust address.
+    # ----------------------------------------------------------------
+    - comment: re-registering NIGHT UTXOs for DUST accumulation
+    - designate:
+        wallet: alice
+        name: des1
+        # to: bob   # uncomment to redirect DUST to another wallet
+
+    - wait:
+        confirmed: des1
+
+    # Sync and inspect once more.  DUST balance will not yet have grown
+    # (accumulation just restarted), but the wallet is now registered
+    # again and DUST will appear in subsequent syncs as blocks pass.
+    - wait:
+        synced: alice
+    - inspect:
+        wallet: alice

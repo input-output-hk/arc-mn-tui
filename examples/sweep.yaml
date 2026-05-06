@@ -1,0 +1,63 @@
+scenario:
+  name: sweep-tokens
+  steps:
+    - logging:
+        consoleLevel: info
+        file: scenario.jsonl
+        fileLevel: debug
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
+
+    # Seed alice with 1 NIGHT from bob so there is always something
+    # to sweep. This makes the example repeatable: each run costs two transaction
+    # fees (send + sweep), not the swept amount.
+    - wait:
+        synced: bob
+    - send:
+        name: seed
+        from: bob
+        to: alice
+        unshielded:
+          NIGHT: "1"
+    - wait:
+        confirmed: seed
+
+    # Sweep all tokens from alice to bob.
+    # Unshielded NIGHT is sent minus ~0.01 NIGHT to cover the sweep fee.
+    - wait:
+        synced: alice
+    - inspect:
+        wallet: alice
+    - sweep:
+        from: alice
+        to: bob
+        name: sweep1
+    - wait:
+        confirmed: sweep1
+
+    # Inspect to confirm alice is drained (only the fee buffer remains).
+    - wait:
+        synced: alice
+    - inspect:
+        wallet: alice
+
+    # Send funds back from bob to alice to restore the starting balance.
+    - wait:
+        synced: bob
+    - send:
+        name: restore
+        from: bob
+        to: alice
+        unshielded:
+          NIGHT: "1"
+    - wait:
+        confirmed: restore
+
+    # Final inspect to confirm both wallets are back to their starting state.
+    - wait:
+        synced: alice
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob
