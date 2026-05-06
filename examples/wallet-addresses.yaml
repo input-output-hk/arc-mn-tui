@@ -1,11 +1,11 @@
 scenario:
   name: wallet-addresses
   steps:
-    - import: ../local/secrets/minuit.yaml
-    - import: ../local/secrets/majjhimayāma.yaml
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
     - config:
         network: preprod
     - inspect:
-        wallet: minuit
+        wallet: alice
     - inspect:
-        wallet: majjhimayāma
+        wallet: bob

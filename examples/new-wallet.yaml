@@ -12,6 +12,6 @@ scenario:
 
     # Inspect prints the wallet's addresses on the configured network.
     # No sync is needed for address derivation.
-    - import: ../local/networks/preprod.yaml
+    - import: ./networks/preprod.yaml
     - inspect:
         wallet: ephemeral

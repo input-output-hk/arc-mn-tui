@@ -3,7 +3,7 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
-    - import: ../local/networks/preprod.yaml
+    - import: ./networks/preprod.yaml
 
     # Query the current chain tip from the indexer.
     # Prints the latest block height and network name.

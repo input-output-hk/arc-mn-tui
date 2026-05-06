@@ -3,7 +3,7 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
-    - import: ../local/networks/preprod.yaml
+    - import: ./networks/preprod.yaml
 
     # Execute arbitrary GraphQL against the configured indexer endpoint.
     # The full response (data + any errors) is logged.

@@ -3,13 +3,13 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
-    - import: ../local/networks/preprod.yaml
-    - import: ../local/secrets/minuit.yaml
+    - import: ./networks/preprod.yaml
+    - import: ./secrets/alice.yaml
 
     # Designate the wallet's NIGHT UTXOs for DUST generation.
     # If all UTXOs are already designated this is a no-op (no error).
     - designate:
-        wallet: minuit
+        wallet: alice
 
     # Pause briefly to let the designation transaction propagate before polling.
     # sleep: accepts a non-negative number of seconds (integer or decimal).
@@ -21,9 +21,9 @@ scenario:
     # naturally waits for it to confirm and for DUST to start accruing.
     - wait:
         dust:
-          wallet: minuit
+          wallet: alice
           gte: "0.001"
 
     # Inspect the wallet to confirm the DUST balance.
     - inspect:
-        wallet: minuit
+        wallet: alice

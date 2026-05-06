@@ -5,17 +5,17 @@ scenario:
         consoleLevel: info
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets/minuit.yaml
-    - import: ../local/secrets/mesonuktion.yaml
-    - import: ../local/networks/preprod.yaml
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
 
     # Sync the minting wallet.
     - wait:
-        synced: minuit
+        synced: alice
 
     # Inspect initial balances.
     - inspect:
-        wallet: minuit
+        wallet: alice
 
     # ----------------------------------------------------------------
     # Option A: deploy a fresh FT contract and mint into it.
@@ -23,7 +23,7 @@ scenario:
 
     # Deploy the fungible-token contract (requires compiled artifacts).
     - deploy:
-        wallet: minuit
+        wallet: alice
         managed: ./contracts/managed/fungible-token
         witnesses: ./contracts/witness-provider/fungible-token.js
         name: ft
@@ -31,7 +31,7 @@ scenario:
     # Mint 1 000 000 tokens (integer units, no decimals) to the shielded pool.
     # The result txHash is bound as "mint1" for confirmation.
     - mint:
-        wallet: minuit
+        wallet: alice
         contract: ft
         managed: ./contracts/managed/fungible-token
         amount: "1000000"
@@ -42,12 +42,12 @@ scenario:
     - wait:
         confirmed: mint1
 
-    # Send 10 000 of the newly minted tokens (shielded) to mesonuktion.
-    # mesonuktion is auto-synced on first use.
+    # Send 10 000 of the newly minted tokens (shielded) to bob.
+    # bob is auto-synced on first use.
     - send:
         name: tx-send-ft
-        from: minuit
-        to: mesonuktion
+        from: alice
+        to: bob
         shielded:
           ft-token: "10000"
 
@@ -71,9 +71,9 @@ scenario:
 
     # Sync and inspect to see updated balances.
     - wait:
-        synced: minuit
+        synced: alice
     - inspect:
-        wallet: minuit
+        wallet: alice
 
     # Query the freshly deployed contract's public state to verify deployment.
     - contract:

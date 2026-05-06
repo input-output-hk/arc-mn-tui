@@ -5,9 +5,9 @@ scenario:
         consoleLevel: debug
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets/minuit.yaml
-    - import: ../local/networks/preprod.yaml
+    - import: ./secrets/alice.yaml
+    - import: ./networks/preprod.yaml
     - wait:
-        synced: minuit
+        synced: alice
     - inspect:
-        wallet: minuit
+        wallet: alice

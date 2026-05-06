@@ -5,7 +5,7 @@ scenario:
         consoleLevel: info
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/networks/preprod.yaml
+    - import: ./networks/preprod.yaml
 
     # Query the public ledger state of a deployed contract.
     # Replace <CONTRACT_ADDRESS> with the hex contract address.

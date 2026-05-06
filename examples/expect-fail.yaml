@@ -3,7 +3,7 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
-    - import: ../local/networks/preprod.yaml
+    - import: ./networks/preprod.yaml
 
     # Demonstrate negative testing: query a contract address that does not
     # exist on the network. The inner "contract" statement will throw;

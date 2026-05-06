@@ -5,23 +5,23 @@ scenario:
         consoleLevel: info
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets/minuit.yaml
-    - import: ../local/networks/preprod.yaml
+    - import: ./secrets/alice.yaml
+    - import: ./networks/preprod.yaml
 
     # Sync the wallet so balances (including DUST) are current.
     - wait:
-        synced: minuit
+        synced: alice
 
     # Inspect to record the baseline DUST balance before any changes.
     - inspect:
-        wallet: minuit
+        wallet: alice
 
     # ----------------------------------------------------------------
     # Step 1: Deregister — stop DUST accumulation on all NIGHT UTXOs.
     # ----------------------------------------------------------------
     - comment: deregistering NIGHT UTXOs from DUST accumulation
     - dedesignate:
-        wallet: minuit
+        wallet: alice
         name: dedes1
 
     - wait:
@@ -30,22 +30,22 @@ scenario:
     # Sync and inspect to confirm deregistration and capture final
     # DUST balance (no more DUST will accrue until re-registered).
     - wait:
-        synced: minuit
+        synced: alice
     - inspect:
-        wallet: minuit
+        wallet: alice
 
     # ----------------------------------------------------------------
     # Step 2: Re-register — resume DUST accumulation.
     #
     # Optional: use "to: <wallet-or-address>" to redirect accumulated
     # DUST to a different receiver (e.g. a cold wallet).  Omit to
-    # direct DUST back to minuit's own dust address.
+    # direct DUST back to alice's own dust address.
     # ----------------------------------------------------------------
     - comment: re-registering NIGHT UTXOs for DUST accumulation
     - designate:
-        wallet: minuit
+        wallet: alice
         name: des1
-        # to: mesonuktion   # uncomment to redirect DUST to another wallet
+        # to: bob   # uncomment to redirect DUST to another wallet
 
     - wait:
         confirmed: des1
@@ -54,6 +54,6 @@ scenario:
     # (accumulation just restarted), but the wallet is now registered
     # again and DUST will appear in subsequent syncs as blocks pass.
     - wait:
-        synced: minuit
+        synced: alice
     - inspect:
-        wallet: minuit
+        wallet: alice

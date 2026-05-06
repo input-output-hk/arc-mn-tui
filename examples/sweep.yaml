@@ -5,39 +5,59 @@ scenario:
         consoleLevel: info
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets/minuit.yaml
-    - import: ../local/secrets/mesonuktion.yaml
-    - import: ../local/networks/preprod.yaml
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
 
-    # Seed minuit with 1 NIGHT from mesonuktion so there is always something
+    # Seed alice with 1 NIGHT from bob so there is always something
     # to sweep. This makes the example repeatable: each run costs two transaction
     # fees (send + sweep), not the swept amount.
     - wait:
-        synced: mesonuktion
+        synced: bob
     - send:
         name: seed
-        from: mesonuktion
-        to: minuit
+        from: bob
+        to: alice
         unshielded:
           NIGHT: "1"
     - wait:
         confirmed: seed
 
-    # Sweep all tokens from minuit back to mesonuktion.
+    # Sweep all tokens from alice to bob.
     # Unshielded NIGHT is sent minus ~0.01 NIGHT to cover the sweep fee.
     - wait:
-        synced: minuit
+        synced: alice
     - inspect:
-        wallet: minuit
+        wallet: alice
     - sweep:
-        from: minuit
-        to: mesonuktion
+        from: alice
+        to: bob
         name: sweep1
     - wait:
         confirmed: sweep1
 
-    # Inspect to confirm minuit is drained (only the fee buffer remains).
+    # Inspect to confirm alice is drained (only the fee buffer remains).
     - wait:
-        synced: minuit
+        synced: alice
     - inspect:
-        wallet: minuit
+        wallet: alice
+
+    # Send funds back from bob to alice to restore the starting balance.
+    - wait:
+        synced: bob
+    - send:
+        name: restore
+        from: bob
+        to: alice
+        unshielded:
+          NIGHT: "1"
+    - wait:
+        confirmed: restore
+
+    # Final inspect to confirm both wallets are back to their starting state.
+    - wait:
+        synced: alice
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob

@@ -1,0 +1,5 @@
+- config:
+    network: mainnet
+    nodeUrl: https://rpc.mainnet.midnight.network
+    indexerUrl: https://indexer.mainnet.midnight.network/api/v4/graphql
+    proofServerUrl: http://localhost:6300

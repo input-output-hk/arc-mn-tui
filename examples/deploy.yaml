@@ -5,23 +5,23 @@ scenario:
         consoleLevel: info
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets/minuit.yaml
-    - import: ../local/networks/preprod.yaml
+    - import: ./secrets/alice.yaml
+    - import: ./networks/preprod.yaml
 
     # Sync the deploying wallet.
     - wait:
-        synced: minuit
+        synced: alice
 
     # Inspect initial balances.
     - inspect:
-        wallet: minuit
+        wallet: alice
 
     # Deploy the fungible-token contract.
     # The compiled artifacts (contract/index.js + ZK keys) must already exist
     # under managed/.  Run "compact compile ..." first if they don't.
     # The deployed contract address is bound as "ft" for use in subsequent steps.
     - deploy:
-        wallet: minuit
+        wallet: alice
         managed: ./contracts/managed/fungible-token
         witnesses: ./contracts/witness-provider/fungible-token.js
         name: ft

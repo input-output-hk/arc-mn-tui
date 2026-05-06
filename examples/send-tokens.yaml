@@ -5,29 +5,29 @@ scenario:
         consoleLevel: info
         file: scenario.jsonl
         fileLevel: debug
-    - import: ../local/secrets/minuit.yaml
-    - import: ../local/secrets/mesonuktion.yaml
-    - import: ../local/networks/preprod.yaml
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
 
     # Sync the wallets before querying.
     - wait:
-        synced: minuit
+        synced: alice
     - wait:
-        synced: mesonuktion
+        synced: bob
 
     # Inspect both wallets to see initial balances.
     - inspect:
-        wallet: minuit
+        wallet: alice
     - inspect:
-        wallet: mesonuktion
+        wallet: bob
 
-    # Send 1.001 NIGHT (unshielded) from minuit to mesonuktion.
+    # Send 1.001 NIGHT (unshielded) from alice to bob.
     # The result is bound as "tx1" for use in wait confirmed.
     # NIGHT lives in the unshielded pool; for shielded token sends see mint.yaml.
     - send:
         name: tx1
-        from: minuit
-        to: mesonuktion
+        from: alice
+        to: bob
         unshielded:
           NIGHT: "1.001"
 
@@ -37,12 +37,12 @@ scenario:
 
     # Sync the wallets before querying.
     - wait:
-        synced: minuit
+        synced: alice
     - wait:
-        synced: mesonuktion
+        synced: bob
 
     # Inspect both wallets to see updated balances.
     - inspect:
-        wallet: minuit
+        wallet: alice
     - inspect:
-        wallet: mesonuktion
+        wallet: bob
