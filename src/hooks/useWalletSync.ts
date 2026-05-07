@@ -8,6 +8,7 @@ import {
   deriveKeys,
   computeAddresses,
   startAndSync,
+  preSeedSyncState,
   sendTokens,
   designateForDust,
   dedesignateFromDust,
@@ -54,6 +55,10 @@ export interface WalletBalances {
 
 export interface WalletSyncState {
   synced:               boolean;
+  /** True from wallet selection until all WASM restore() calls complete.
+   *  The event loop is blocked during this window; callers can show a loading
+   *  indicator and suppress keyboard input until this becomes false. */
+  cacheLoading:         boolean;
   balances:             WalletBalances | null;
   walletAddress:        string | null;
   dustAddress:          string | null;
@@ -117,11 +122,13 @@ function computeDustAccruing(
 // ---------------------------------------------------------------------------
 
 export function useWalletSync(
-  mnemonic: string | undefined,
-  network:  NetworkConfig,
-  paused  = false,
+  mnemonic:  string | undefined,
+  network:   NetworkConfig,
+  paused   = false,
+  isNew    = false,
 ): WalletSyncState {
   const [syncState,          setSyncState]          = useState<SyncCore>(SYNC_IDLE);
+  const [cacheLoading,       setCacheLoading]       = useState(false);
   const [walletAddress,      setWalletAddress]      = useState<string | null>(null);
   const [dustAddress,        setDustAddress]        = useState<string | null>(null);
   const [txStatus,           setTxStatus]           = useState<TxStatus>({ stage: 'idle' });
@@ -148,10 +155,15 @@ export function useWalletSync(
   useEffect(() => {
     if (!mnemonic) {
       setSyncState(SYNC_IDLE);
+      setCacheLoading(false);
       setWalletAddress(null);
       setDustAddress(null);
       return;
     }
+
+    // Set synchronously before the async start() so the Keys screen sees
+    // cacheLoading=true in the same effects flush and can wait for true→false.
+    setCacheLoading(true);
 
     let cancelled = false;
     let sub: Rx.Subscription | null = null;
@@ -174,8 +186,20 @@ export function useWalletSync(
         setWalletAddress(addrs.unshielded);
         setDustAddress(addrs.dust);
 
+        // For freshly generated wallets, register a lazy pre-seed callback.
+        // Uses the empty-reference cache — no running reference wallet needed.
+        // Imported wallets must never be pre-seeded: they may have prior
+        // on-chain history that would be missed if we skipped genesis scan.
+        if (isNew) {
+          instance.preSeedFn = async () => {
+            await preSeedSyncState(instance, network);
+          };
+        }
+
         // Connect to the chain and wait for the first fully-synced state.
-        await startAndSync(instance, network);
+        // onRestoreComplete fires after all WASM restore() calls are done and
+        // one final event-loop yield has drained any buffered stdin.
+        await startAndSync(instance, network, () => setCacheLoading(false));
         if (cancelled) { await stopFacade(instance); return; }
 
         instanceRef.current = instance;
@@ -295,7 +319,10 @@ export function useWalletSync(
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         logger.error('Wallet sync start failed', e);
-        if (!cancelled) setSyncState({ synced: false, balances: null, error: msg });
+        if (!cancelled) {
+          setSyncState({ synced: false, balances: null, error: msg });
+          setCacheLoading(false);
+        }
       }
     }
 
@@ -488,7 +515,7 @@ export function useWalletSync(
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
-    ...syncState, walletAddress, dustAddress, txStatus, send, resetTx,
+    ...syncState, cacheLoading, walletAddress, dustAddress, txStatus, send, resetTx,
     deployTxStatus, deploy, resetDeploy, deployFT,
     mintTxStatus, mintResult, mint, mintUnshielded, resetMint,
     designateTxStatus, designate, resetDesignate,

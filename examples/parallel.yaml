@@ -1,0 +1,56 @@
+scenario:
+  name: parallel-send
+  steps:
+    - logging:
+        consoleLevel: info
+        file: parallel.jsonl
+        fileLevel: debug
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
+
+    # Inspect both wallets before the transfers.
+    - wait:
+        synced: alice
+    - wait:
+        synced: bob
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob
+
+    # Submit both sends simultaneously. Alice and bob send 10 NIGHT to each
+    # other in parallel. The implicit barrier at the end of the parallel block
+    # means execution does not continue until both transactions are submitted.
+    #
+    # Note: each branch uses a different wallet, so there is no wallet-sharing
+    # hazard (parallel branches must not share a wallet — see design-history.md).
+    - parallel:
+        - send:
+            name: alice_to_bob
+            from: alice
+            to: bob
+            unshielded:
+              NIGHT: "10"
+        - send:
+            name: bob_to_alice
+            from: bob
+            to: alice
+            unshielded:
+              NIGHT: "10"
+
+    # Wait for both transactions to be confirmed on-chain.
+    - wait:
+        confirmed: alice_to_bob
+    - wait:
+        confirmed: bob_to_alice
+
+    # Re-sync both wallets and inspect final balances.
+    - wait:
+        synced: alice
+    - wait:
+        synced: bob
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob

@@ -7,7 +7,7 @@
     "build":     "node node_modules/typescript/bin/tsc",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "start":     "node node_modules/tsx/dist/cli.mjs src/index.tsx",
-    "dsl":       "node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts"
+    "dsl":       "node --max-old-space-size=8192 node_modules/tsx/dist/cli.mjs src/dsl/cli.ts"
   },
   "dependencies": {
     "@midnight-ntwrk/compact-js": "^2.5.0",

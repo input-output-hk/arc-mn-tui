@@ -107,6 +107,12 @@ interface DerivedKeys {
   keystoreCache:      Map<NetworkName, any>;  // createKeystore results per network
 }
 
+// ---------------------------------------------------------------------------
+// Feature flag — set to false to disable empty-reference cache pre-seeding
+// and fall back to genesis sync for all newly generated wallets.
+// ---------------------------------------------------------------------------
+export const EMPTY_REF_CACHE_ENABLED = true;
+
 export interface WalletCachePaths {
   levelDb?:   string;  // Base dir for LevelDB private state (buildContractProviders appends /{network}/{encKey[:16]})
   syncState?: string;  // Directory for serialised shielded/unshielded/dust state (files: *.dat)
@@ -114,6 +120,19 @@ export interface WalletCachePaths {
 
 export interface WalletInstance {
   name:         string;
+  /** True only for wallets created by generateWallet() — i.e. the app generated
+   *  the seed phrase and the address is guaranteed to have no prior history.
+   *  Always false for wallets imported from a user-supplied mnemonic. */
+  isNew:        boolean;
+  /** Lazy pre-seed callback set by the DSL executor (or TUI) for newly generated
+   *  wallets. Called once by startAndSync before the first sync, allowing the
+   *  caller to synthesise an empty-at-tip cache when a reference wallet is
+   *  available. Cleared immediately after invocation to prevent re-entry. */
+  preSeedFn:    (() => Promise<void>) | null;
+  /** In-memory pre-seeded sub-wallet states for ephemeral wallets that have no
+   *  persistent cachePaths.syncState.  Set by preSeedSyncState, consumed once
+   *  by startAndSync, then cleared. */
+  seedStates:   { shielded?: string; unshielded?: string; dust?: string } | null;
   keys:         DerivedKeys;
   cachePaths:   WalletCachePaths;
   addressCache: Map<NetworkName, WalletAddresses>;
@@ -176,6 +195,9 @@ export async function deriveKeys(
 
   return {
     name,
+    isNew:      false,
+    preSeedFn:  null,
+    seedStates: null,
     keys: {
       shieldedSecretKeys,
       dustSecretKey,
@@ -268,6 +290,53 @@ const DUST_COST_PARAMETERS = {
   additionalFeeOverhead: 300_000_000_000_000n,
   feeBlocksMargin:       5,
 };
+
+// ---------------------------------------------------------------------------
+// Global concurrency limiter for startAndSync — prevents OOM when many
+// wallets are launched in parallel, each scanning the full blockchain history
+// for their dust sub-wallet (which cannot be pre-seeded to tip).
+// At most one wallet performs its initial blockchain scan at a time.
+// ---------------------------------------------------------------------------
+
+const MAX_CONCURRENT_SYNCS = 1;
+let   _syncSlotsInUse      = 0;
+const _syncWaiters: Array<() => void> = [];
+
+async function acquireSyncSlot(name: string): Promise<void> {
+  if (_syncSlotsInUse < MAX_CONCURRENT_SYNCS) {
+    _syncSlotsInUse++;
+    return;
+  }
+  logger.debug(`wallet "${name}": waiting for sync slot (${_syncSlotsInUse}/${MAX_CONCURRENT_SYNCS} in use)`);
+  await new Promise<void>(resolve => _syncWaiters.push(resolve));
+  _syncSlotsInUse++;
+}
+
+function releaseSyncSlot(): void {
+  _syncSlotsInUse = Math.max(0, _syncSlotsInUse - 1);
+  const next = _syncWaiters.shift();
+  if (next) next();
+}
+
+const MAX_CONCURRENT_SUBMISSIONS = 1;
+let   _submitSlotsInUse          = 0;
+const _submitWaiters: Array<() => void> = [];
+
+async function acquireSubmitSlot(name: string): Promise<void> {
+  if (_submitSlotsInUse < MAX_CONCURRENT_SUBMISSIONS) {
+    _submitSlotsInUse++;
+    return;
+  }
+  logger.debug(`wallet "${name}": waiting for submit slot (${_submitSlotsInUse}/${MAX_CONCURRENT_SUBMISSIONS} in use)`);
+  await new Promise<void>(resolve => _submitWaiters.push(resolve));
+  _submitSlotsInUse++;
+}
+
+function releaseSubmitSlot(): void {
+  _submitSlotsInUse = Math.max(0, _submitSlotsInUse - 1);
+  const next = _submitWaiters.shift();
+  if (next) next();
+}
 
 /** Yield the event loop so stdin events and Ink renders can proceed. */
 function yieldToEventLoop(): Promise<void> {
@@ -387,8 +456,9 @@ function extractUnregisteredNightCount(state: any): number {
 }
 
 export async function startAndSync(
-  instance: WalletInstance,
-  network:  NetworkConfig,
+  instance:          WalletInstance,
+  network:           NetworkConfig,
+  onRestoreComplete?: () => void,
 ): Promise<void> {
   // Stop any previously running facade before creating a new one.
   if (instance.facade) {
@@ -399,9 +469,27 @@ export async function startAndSync(
   }
 
   const { shieldedSecretKeys, dustSecretKey, nightExternalKey, keystoreCache } = instance.keys;
-  const { syncState: stateDir } = instance.cachePaths;
 
   setNetworkId(network.name);
+
+  // If a lazy pre-seed callback was registered (by the DSL executor or TUI for
+  // newly generated wallets), invoke it now.  Clear it immediately to prevent
+  // re-entry on subsequent startAndSync calls.
+  if (instance.preSeedFn !== null) {
+    const fn = instance.preSeedFn;
+    instance.preSeedFn = null;
+    try {
+      await fn();
+    } catch (e) {
+      logger.warn(`wallet "${instance.name}": pre-seed failed, will sync from genesis`, { error: String(e) });
+    }
+  }
+
+  // Consume in-memory seed states set by preSeedSyncState for ephemeral wallets.
+  const seedStates = instance.seedStates;
+  instance.seedStates = null;
+
+  const { syncState: stateDir } = instance.cachePaths;
 
   const indexerHttpUrl   = network.indexerUrl;
   const indexerWsUrl     = toWsUrl(indexerHttpUrl) + '/ws';
@@ -439,6 +527,15 @@ export async function startAndSync(
         evictSyncState(stateDir, 'shielded');
       }
     }
+  } else if (seedStates?.shielded) {
+    await yieldToEventLoop();
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      shieldedWallet = (ShieldedWallet as any)(walletCfg).restore(seedStates.shielded);
+      restoredFromCache = true;
+    } catch (e) {
+      logger.warn(`wallet "${instance.name}": shielded in-memory seed restore failed, syncing from genesis`, { error: String(e) });
+    }
   }
   if (!shieldedWallet) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -464,6 +561,14 @@ export async function startAndSync(
         logger.warn(`wallet "${instance.name}": unshielded state restore failed, evicting cache`, { error: String(e) });
         evictSyncState(stateDir, 'unshielded');
       }
+    }
+  } else if (seedStates?.unshielded) {
+    await yieldToEventLoop();
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      unshieldedWallet = (UnshieldedWallet as any)(unshieldedCfg).restore(seedStates.unshielded);
+    } catch (e) {
+      logger.warn(`wallet "${instance.name}": unshielded in-memory seed restore failed, syncing from genesis`, { error: String(e) });
     }
   }
   if (!unshieldedWallet) {
@@ -493,6 +598,14 @@ export async function startAndSync(
         evictSyncState(stateDir, 'dust');
       }
     }
+  } else if (seedStates?.dust) {
+    await yieldToEventLoop();
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      dustWallet = (DustWallet as any)(dustCfg).restore(seedStates.dust);
+    } catch (e) {
+      logger.warn(`wallet "${instance.name}": dust in-memory seed restore failed, syncing from genesis`, { error: String(e) });
+    }
   }
   if (!dustWallet) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -502,6 +615,17 @@ export async function startAndSync(
 
   if (restoredFromCache)
     logger.info(`wallet "${instance.name}": sync state restored from cache (${stateDir})`);
+
+  // All synchronous WASM restore() calls are complete. Yield one final time
+  // so any stdin events that arrived during the blocking restores can drain,
+  // then notify the caller that the event loop is free again.
+  await yieldToEventLoop();
+  onRestoreComplete?.();
+
+  // Acquire the global sync slot before starting the blockchain scan.
+  // This prevents OOM when multiple new wallets are synced in parallel —
+  // each dust sub-wallet must scan from genesis (~668k blocks on preprod).
+  await acquireSyncSlot(instance.name);
 
   // --- WalletFacade ---
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -544,11 +668,15 @@ export async function startAndSync(
       ),
     );
   } catch (e) {
+    releaseSyncSlot();
     logger.error(`wallet "${instance.name}": sync failed`, { error: e instanceof Error ? e.message : String(e) });
     try { await (instance.facade as any).stop(); } catch { /* ignore */ }
     instance.facade = null;
     throw e;
   }
+
+  // Blockchain scan complete — release the slot so the next waiting wallet can start.
+  releaseSyncSlot();
 
   instance.synced = true;
   const registeredUtxoList = extractRegisteredUtxos(state);
@@ -664,8 +792,20 @@ export async function sendTokens(
   onProgress?.('submitting');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalized = await (instance.facade as any).finalizeRecipe(signed);
+  await acquireSubmitSlot(instance.name);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const txHash    = await (instance.facade as any).submitTransaction(finalized) as string;
+  let txHash: string;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    txHash = await withRetry<string>(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      () => (instance.facade as any).submitTransaction(finalized),
+      3, 5_000,
+      `wallet "${instance.name}": submit`,
+    );
+  } finally {
+    releaseSubmitSlot();
+  }
 
   logger.info(`wallet "${instance.name}": transaction submitted`, { txHash });
   return txHash;
@@ -731,8 +871,18 @@ export async function designateForDust(
   onProgress?.('submitting');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalized = await (instance.facade as any).finalizeRecipe(recipe);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const txHash = await (instance.facade as any).submitTransaction(finalized) as string;
+  await acquireSubmitSlot(instance.name);
+  let txHash: string;
+  try {
+    txHash = await withRetry<string>(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      () => (instance.facade as any).submitTransaction(finalized),
+      3, 5_000,
+      `wallet "${instance.name}": designate submit`,
+    );
+  } finally {
+    releaseSubmitSlot();
+  }
 
   logger.info(`wallet "${instance.name}": designation submitted`, { txHash });
   return txHash;
@@ -790,8 +940,18 @@ export async function dedesignateFromDust(
   onProgress?.('submitting');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalized = await (instance.facade as any).finalizeRecipe(balancedRecipe);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const txHash = await (instance.facade as any).submitTransaction(finalized) as string;
+  await acquireSubmitSlot(instance.name);
+  let txHash: string;
+  try {
+    txHash = await withRetry<string>(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      () => (instance.facade as any).submitTransaction(finalized),
+      3, 5_000,
+      `wallet "${instance.name}": dedesignate submit`,
+    );
+  } finally {
+    releaseSubmitSlot();
+  }
 
   logger.info(`wallet "${instance.name}": dedesignation submitted`, { txHash });
   return txHash;
@@ -898,7 +1058,18 @@ async function buildWalletProvider(
       return (f as any).finalizeRecipe(recipe);
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    submitTx: (tx: any) => (f as any).submitTransaction(tx),
+    submitTx: async (tx: any) => {
+      await acquireSubmitSlot(instance.name);
+      try {
+        return await withRetry<string>(
+          () => (f as any).submitTransaction(tx),
+          3, 5_000,
+          `wallet "${instance.name}": contract submit`,
+        );
+      } finally {
+        releaseSubmitSlot();
+      }
+    },
   };
 
   return { walletProvider, coinPublicKey, encPublicKey };
@@ -1316,13 +1487,223 @@ export async function waitForDustBalance(
 }
 
 // ---------------------------------------------------------------------------
+// Fast-sync helpers — pre-seed a new wallet's cache at the current chain tip
+// ---------------------------------------------------------------------------
+
+/** Returns true if the wallet has at least one serialised sync-state file on disk. */
+export function hasSyncStateCache(instance: WalletInstance): boolean {
+  const dir = instance.cachePaths.syncState;
+  if (!dir) return false;
+  return fs.existsSync(syncStateFile(dir, 'shielded'));
+}
+
+// ---------------------------------------------------------------------------
+// Facade lifecycle helpers
+// ---------------------------------------------------------------------------
+
+/** Stop a running WalletFacade and clear the instance reference. */
+export async function stopWalletFacade(instance: WalletInstance): Promise<void> {
+  if (instance.facade) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    try { await (instance.facade as any).stop(); } catch { /* ignore */ }
+    instance.facade = null;
+    instance.synced = false;
+  }
+}
+
+/** Delete the on-disk sync-state cache for a wallet. No-op if there is none. */
+export function deleteSyncStateCache(instance: WalletInstance): void {
+  const dir = instance.cachePaths.syncState;
+  if (dir && fs.existsSync(dir)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    instance.cachePaths.syncState = undefined;
+    logger.info(`wallet "${instance.name}": sync state cache deleted`, { dir });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Empty-reference cache — maintains one known-empty synced wallet per network
+// so that newly generated wallets can start from tip rather than genesis.
+// ---------------------------------------------------------------------------
+
+/** Serialised states extracted from the empty reference wallet after sync. */
+interface EmptyRefStates {
+  shielded:   string;
+  unshielded: string;
+  dust:       string;
+}
+
+// In-process cache: once built per network, reused for the lifetime of the process.
+const _emptyRefResult:   Map<string, EmptyRefStates>          = new Map();
+const _emptyRefInFlight: Map<string, Promise<EmptyRefStates>> = new Map();
+
+/**
+ * Return (building if necessary) the empty-reference cache states for the
+ * given network.  Returns null when EMPTY_REF_CACHE_ENABLED is false.
+ *
+ * At most one sync is performed per (network × process) even if called
+ * concurrently from multiple new-wallet pre-seed callbacks.
+ */
+export async function ensureEmptyRefCache(
+  network: NetworkConfig,
+): Promise<EmptyRefStates | null> {
+  if (!EMPTY_REF_CACHE_ENABLED) return null;
+
+  const key = network.name;
+  const cached = _emptyRefResult.get(key);
+  if (cached) return cached;
+
+  const inFlight = _emptyRefInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const promise = _buildEmptyRefCache(network);
+  _emptyRefInFlight.set(key, promise);
+  try {
+    const result = await promise;
+    _emptyRefResult.set(key, result);
+    return result;
+  } finally {
+    _emptyRefInFlight.delete(key);
+  }
+}
+
+async function _buildEmptyRefCache(network: NetworkConfig): Promise<EmptyRefStates> {
+  const cacheBase = process.env['XDG_CACHE_HOME'] ?? path.join(os.homedir(), '.cache');
+  const refDir    = path.join(cacheBase, 'mn-tui', 'empty-ref', network.name);
+  fs.mkdirSync(refDir, { recursive: true });
+
+  const mnemonicFile = path.join(refDir, 'mnemonic.txt');
+  let mnemonic: string;
+
+  if (fs.existsSync(mnemonicFile)) {
+    mnemonic = fs.readFileSync(mnemonicFile, 'utf-8').trim();
+    logger.debug(`empty-ref: reusing existing reference wallet for ${network.name}`);
+  } else {
+    mnemonic = bip39.generateMnemonic(256);
+    fs.writeFileSync(mnemonicFile, mnemonic, 'utf-8');
+    logger.info(`empty-ref: generated new reference wallet for ${network.name} (first run — genesis sync required)`);
+  }
+
+  // Derive keys and point the cache at refDir so startAndSync will restore
+  // from the existing .dat files (if present) and save updated ones after sync.
+  const refInstance = await deriveKeys('__empty_ref__', mnemonic, { syncState: refDir });
+
+  logger.info(`empty-ref: syncing reference wallet to chain tip (${network.name})`);
+  await startAndSync(refInstance, network);
+
+  // startAndSync already persisted the state to refDir.  Read it back.
+  const shielded   = loadSyncState(refDir, 'shielded')   ?? '';
+  const unshielded = loadSyncState(refDir, 'unshielded') ?? '';
+  const dust       = loadSyncState(refDir, 'dust')       ?? '';
+
+  // Stop the facade — the reference wallet is ephemeral.
+  await stopWalletFacade(refInstance);
+
+  logger.info(`empty-ref: reference wallet ready (${network.name})`);
+  return { shielded, unshielded, dust };
+}
+
+/**
+ * Synthesise empty-at-tip serialised states for `newWallet` using the
+ * empty-reference cache (a known-empty wallet synced to the current chain tip).
+ *
+ * - If the wallet has a persistent `cachePaths.syncState`, the states are
+ *   written to disk so that `startAndSync` calls `restore()` instead of
+ *   `startWith*()`, scanning only from the current tip forward.
+ * - If not (ephemeral wallet), the states are stored in `newWallet.seedStates`
+ *   for in-memory use by `startAndSync` — no disk space consumed.
+ *
+ * The three sub-wallet states are built as follows:
+ *   Shielded   — reference's ZswapLocalState blob (global tree, no coins) +
+ *                new wallet's publicKeys + empty coinHashes
+ *   Unshielded — new wallet's publicKey + empty UTXOs + reference's appliedId
+ *   Dust       — reference's dust state directly (empty personal records;
+ *                the new wallet's dustSecretKey in dustCfg governs future events)
+ *
+ * No-op when EMPTY_REF_CACHE_ENABLED is false or ensureEmptyRefCache fails.
+ * Skips silently when a persistent cache already has existing checkpoint files.
+ */
+export async function preSeedSyncState(
+  newWallet: WalletInstance,
+  network:   NetworkConfig,
+): Promise<void> {
+  // Don't overwrite an existing on-disk checkpoint.
+  if (hasSyncStateCache(newWallet)) return;
+
+  const emptyRef = await ensureEmptyRefCache(network);
+  if (!emptyRef || !emptyRef.shielded || !emptyRef.unshielded || !emptyRef.dust) return;
+
+  setNetworkId(network.name);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const refSh = JSON.parse(emptyRef.shielded)   as any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const refUn = JSON.parse(emptyRef.unshielded) as any;
+
+  const { shieldedSecretKeys, nightExternalKey, keystoreCache } = newWallet.keys;
+  if (!keystoreCache.has(network.name))
+    keystoreCache.set(network.name, createKeystore(nightExternalKey, network.name));
+  const ks = keystoreCache.get(network.name);
+
+  // Shielded: swap public keys, keep the empty reference's Zswap tree + offset.
+  const shieldedSnap: Record<string, unknown> = {
+    publicKeys: {
+      coinPublicKey:       shieldedSecretKeys.coinPublicKey,
+      encryptionPublicKey: shieldedSecretKeys.encryptionPublicKey,
+    },
+    state:           refSh.state,
+    protocolVersion: refSh.protocolVersion,
+    networkId:       network.name,
+    coinHashes:      {},
+  };
+  if (refSh.offset !== undefined) shieldedSnap.offset = refSh.offset;
+
+  // Unshielded: swap public key, keep the reference's indexer cursor.
+  const pk = PublicKey.fromKeyStore(ks);
+  const unshieldedSnap: Record<string, unknown> = {
+    publicKey: { publicKey: pk.publicKey, addressHex: pk.addressHex, address: pk.address },
+    state:           { availableUtxos: [], pendingUtxos: [] },
+    protocolVersion: refUn.protocolVersion,
+    networkId:       network.name,
+  };
+  if (refUn.appliedId !== undefined) unshieldedSnap.appliedId = refUn.appliedId;
+
+  const shieldedStr   = JSON.stringify(shieldedSnap);
+  const unshieldedStr = JSON.stringify(unshieldedSnap);
+  // Dust: NOT pre-seeded.  The dust wallet blob stores all visible designation
+  // records from the public ledger, not just the wallet's own.  Restoring it
+  // with a different secret key causes the new wallet to inherit foreign
+  // designation records, producing a false non-zero DUST balance and then
+  // failing with "attempted to spend Dust UTXO that's not in the wallet state"
+  // when a transaction tries to use those fabricated coins.  The dust sub-wallet
+  // therefore always starts from genesis via startWithSecretKey().
+
+  const stateDir = newWallet.cachePaths.syncState;
+  if (stateDir) {
+    // Persistent wallet — write to disk for startAndSync to pick up via loadSyncState.
+    saveSyncState(stateDir, 'shielded',   shieldedStr);
+    saveSyncState(stateDir, 'unshielded', unshieldedStr);
+    logger.info(`wallet "${newWallet.name}": pre-seeded shielded/unshielded from empty reference (dust syncs from genesis)`, {
+      dir: stateDir,
+    });
+  } else {
+    // Ephemeral wallet — pass states in memory; startAndSync will use seedStates.
+    // dust is intentionally omitted — see comment above.
+    newWallet.seedStates = { shielded: shieldedStr, unshielded: unshieldedStr };
+    logger.info(`wallet "${newWallet.name}": pre-seeded shielded/unshielded in memory (dust syncs from genesis)`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Generate a fresh BIP39 wallet (24 words / 256-bit entropy)
 // ---------------------------------------------------------------------------
 
 export async function generateWallet(name: string): Promise<WalletInstance> {
   const mnemonic = bip39.generateMnemonic(256);
   logger.info(`new-wallet: generated mnemonic for "${name}"`, { mnemonic });
-  return deriveKeys(name, mnemonic);
+  const instance = await deriveKeys(name, mnemonic);
+  instance.isNew = true;
+  return instance;
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,6 +1832,7 @@ const TX_CONFIRM_QUERY = `
       block { height }
       ... on RegularTransaction {
         transactionResult { status }
+        fees { paidFees estimatedFees }
       }
     }
   }
@@ -1459,7 +1841,7 @@ const TX_CONFIRM_QUERY = `
 export async function waitForConfirmation(
   txHash:     string,
   indexerUrl: string,
-): Promise<{ blockHeight: number; status: string }> {
+): Promise<{ blockHeight: number; status: string; paidFees?: string; estimatedFees?: string }> {
   const deadline  = Date.now() + CONFIRM_TIMEOUT_MS;
   let   pollCount = 0;
 
@@ -1483,10 +1865,14 @@ export async function waitForConfirmation(
       const txs: unknown[] = json?.data?.transactions ?? [];
       if (txs.length > 0) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const tx     = txs[0] as any;
-        const height = tx.block?.height as number;
-        const status = tx.transactionResult?.status as string ?? 'unknown';
-        return { blockHeight: height, status };
+        const tx         = txs[0] as any;
+        const height     = tx.block?.height as number;
+        const status     = tx.transactionResult?.status as string ?? 'unknown';
+        const rawPaid    = tx.fees?.paidFees      as string | undefined;
+        const rawEst     = tx.fees?.estimatedFees as string | undefined;
+        const paidFees   = rawPaid !== undefined ? formatDust(BigInt(rawPaid)) : undefined;
+        const estFees    = rawEst  !== undefined ? formatDust(BigInt(rawEst))  : undefined;
+        return { blockHeight: height, status, paidFees, estimatedFees: estFees };
       }
     } catch (e) {
       logger.warn(`waitForConfirmation: poll #${pollCount} error`, { error: String(e) });

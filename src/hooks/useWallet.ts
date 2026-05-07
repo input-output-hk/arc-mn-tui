@@ -25,7 +25,11 @@ interface WalletContextValue {
   networkName:    NetworkName;
   /** Notify the wallet context that the active network changed. */
   setNetwork:     (name: NetworkName) => void;
-  addWallet:      (pw: PersistedWallet, plainMnemonic?: string) => void;
+  addWallet:      (pw: PersistedWallet, plainMnemonic?: string, isNew?: boolean) => void;
+  /** True when the currently active wallet was freshly generated this session
+   *  (not imported from a user-supplied mnemonic). Consumed by useWalletSync
+   *  to enable fast sync pre-seeding for brand-new wallets. */
+  isActiveWalletNew: boolean;
   removeWallet:   (idx: number) => void;
   setActiveIndex: (idx: number) => void;
   isCached:       (idx: number) => boolean;
@@ -61,6 +65,10 @@ export function WalletProvider({children}: {children: React.ReactNode}) {
   // Session-only mnemonic cache: wallet index → plaintext mnemonic.
   // Never persisted; cleared when wallets are removed (indices shift).
   const [mnemonicCache, setMnemonicCache] = useState<Map<number, string>>(() => new Map());
+
+  // Tracks indices of wallets freshly generated this session (not imported).
+  // Used to enable fast-sync pre-seeding only for brand-new wallets.
+  const [sessionNewIndices, setSessionNewIndices] = useState<Set<number>>(() => new Set());
 
   // ---- address derivation -------------------------------------------------
   //
@@ -129,12 +137,15 @@ export function WalletProvider({children}: {children: React.ReactNode}) {
 
   // ---- mutations ---------------------------------------------------------
 
-  const addWallet = useCallback((pw: PersistedWallet, plainMnemonic?: string) => {
+  const addWallet = useCallback((pw: PersistedWallet, plainMnemonic?: string, isNew = false) => {
     setPersisted(prev => {
       const next    = [...prev, pw];
       const nextIdx = next.length - 1;
       if (plainMnemonic !== undefined) {
         setMnemonicCache(cache => new Map(cache).set(nextIdx, plainMnemonic));
+      }
+      if (isNew) {
+        setSessionNewIndices(s => new Set(s).add(nextIdx));
       }
       setActiveIdx(nextIdx);
       const cfg = loadConfig();
@@ -186,11 +197,14 @@ export function WalletProvider({children}: {children: React.ReactNode}) {
     balances:  STUB_BALANCES,
   };
 
+  const isActiveWalletNew = sessionNewIndices.has(activeIndex);
+
   const value: WalletContextValue = {
     wallets, persisted, activeIndex, activeWallet,
     networkName, setNetwork,
     addWallet, removeWallet, setActiveIndex,
     isCached, getMnemonic, unlockWallet,
+    isActiveWalletNew,
     wallet, txStatus, send,
   };
 

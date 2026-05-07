@@ -111,6 +111,9 @@ Wallet state is cached at `~/.cache/mn-tx/<wallet-name>/sync-state/` (three file
 | [`inspect-contract.yaml`](examples/inspect-contract.yaml) | Show entry points and ZK keys for a compiled contract |
 | [`graphql.yaml`](examples/graphql.yaml) | Execute arbitrary GraphQL queries against the indexer |
 | [`expect-fail.yaml`](examples/expect-fail.yaml) | Negative testing — assert that a step fails as expected |
+| [`parallel.yaml`](examples/parallel.yaml) | Submit two transactions concurrently (alice and bob send NIGHT to each other) |
+| [`parallel-for.yaml`](examples/parallel-for.yaml) | Parallel `for` over a list — alice and bob each send NIGHT to carol; `defer:` sweeps carol's funds back to alice at exit |
+| [`load-test.yaml`](examples/load-test.yaml) | Sequential `for` funds 3 wallets from alice; parallel `for` submits transactions from each |
 
 ### Scenario structure
 
@@ -136,7 +139,7 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 
 | Statement | Description |
 |---|---|
-| `logging: { consoleLevel, file, fileLevel }` | Configure log output |
+| `logging: { consoleLevel, file, fileLevel }` | Configure log output. `file` path is resolved relative to the scenario file's directory. |
 | `config: { network, nodeUrl, indexerUrl, proofServerUrl }` | Set network endpoints |
 | `chain-tip: ~` | Query and print the current block height |
 
@@ -183,6 +186,9 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 | `sleep: <seconds>` | Pause execution for a given number of seconds |
 | `comment: <text>` | Emit a message to the log |
 | `expect-fail: <inner-step>` | Assert that the inner step throws; fail if it succeeds |
+| `parallel: [<step>, ...]` | Run all listed steps concurrently; implicit barrier waits for all to finish |
+| `for: { var, in: { range: {hi} \| list: [...] }, steps: [...], parallel? }` | Loop over a range or list; use `{var}` in string fields of body steps; set `parallel: true` for concurrent iterations |
+| `defer: [<step>, ...]` | Register cleanup steps that run at scenario exit, even on failure (try/finally); multiple `defer:` blocks accumulate LIFO |
 
 ### REPL
 
@@ -197,8 +203,25 @@ mn> send 1 NIGHT from alice to bob shielded as tx1
 mn> wait confirmed tx1
 mn> chain-tip
 mn> new-wallet temp
+mn> parallel
+mn parallel>   send 10 NIGHT from alice to bob as t1
+mn parallel>   send 10 NIGHT from bob to alice as t2
+mn parallel> end
+mn> for i in range(3)
+mn for>   new-wallet worker{i}
+mn for>   send 5 NIGHT from alice to worker{i} as fund{i}
+mn for>   wait confirmed fund{i}
+mn for> end
+mn> for-parallel wallet in list alice bob
+mn for>   send 10 NIGHT from {wallet} to carol as {wallet}_to_carol
+mn for> end
+mn> defer
+mn defer>   sweep from carol to alice as carol_sweep
+mn defer> end
 mn> help
 ```
+
+`for`/`for-parallel` body lines use `{varname}` to substitute the loop variable into any string field. `for` runs iterations sequentially; `for-parallel` runs them all at once with an implicit barrier. Nesting (`for` inside `for`, `parallel` inside `for`, etc.) is not supported.
 
 The REPL maintains session state (wallets, named transactions, contracts) across commands.
 

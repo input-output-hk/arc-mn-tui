@@ -32,9 +32,9 @@ export default function App() {
   const [menuActive,        setMenuActive]       = useState(false);
   const [workInProgress,    setWorkInProgress]   = useState(false);
 
-  const {activeIndex, getMnemonic, setNetwork} = useWallet();
+  const {activeIndex, getMnemonic, setNetwork, isActiveWalletNew} = useWallet();
   const mnemonic   = getMnemonic(activeIndex);
-  const walletSync = useWalletSync(mnemonic, network, paused);
+  const walletSync = useWalletSync(mnemonic, network, paused, isActiveWalletNew);
 
   // Poll for new log lines every 5 s; only updates state when count actually changes.
   useEffect(() => {
@@ -113,7 +113,7 @@ export default function App() {
         {screen === 'mint'      && <Mint      onComplete={toDash} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
         {screen === 'contract'  && <Contract  network={network} />}
         {screen === 'deploy'    && <Deploy    onComplete={toDash} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
-        {screen === 'keys'      && <Keys network={network} />}
+        {screen === 'keys'      && <Keys network={network} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
         {screen === 'designate' && <Designate onComplete={toDash} walletSync={walletSync} onWorkInProgress={setWorkInProgress} />}
         {screen === 'logs'      && <Logs />}
       </Box>

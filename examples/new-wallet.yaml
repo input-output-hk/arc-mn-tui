@@ -3,6 +3,8 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
+        file: new-wallet.jsonl
+        fileLevel: debug
 
     # Generate a fresh random wallet.
     # The 24-word seed phrase is printed to the log — save it securely!

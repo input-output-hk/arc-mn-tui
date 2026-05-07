@@ -1,0 +1,101 @@
+scenario:
+  name: load-test
+  steps:
+    - logging:
+        consoleLevel: info
+        file: load-test.jsonl
+        fileLevel: debug
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
+
+    # -------------------------------------------------------------------------
+    # Phase 1: Create 3 worker wallets and fund them from alice.
+    # -------------------------------------------------------------------------
+    # The loop variable {i} is available in all string fields of body steps.
+    # Sequential (parallel: false) ensures alice's UTXOs are not double-spent.
+    - for:
+        var: i
+        in:
+          range:
+            hi: 3
+        parallel: false
+        steps:
+          - new-wallet:
+              name: "worker{i}"
+          - wait:
+              synced: alice
+          - send:
+              from: alice
+              to: "worker{i}"
+              name: "fund{i}"
+              unshielded:
+                NIGHT: "50"
+          - wait:
+              confirmed: "fund{i}"
+          - comment: "worker{i} funded"
+
+    # Register cleanup: sweep all worker funds back to alice at scenario exit.
+    - defer:
+        - for:
+            var: i
+            in:
+              range:
+                hi: 3
+            parallel: true
+            steps:
+              - sweep:
+                  from: "worker{i}"
+                  to: alice
+                  name: "sweep_worker{i}"
+
+    # -------------------------------------------------------------------------
+    # Phase 2: Designate worker for DUST generation and wait for first income.
+    # -------------------------------------------------------------------------
+    - for:
+        var: i
+        in:
+          range:
+            hi: 3
+        parallel: true
+        steps:
+          - designate:
+              wallet: "worker{i}"
+          - wait:
+              dust:
+                wallet: "worker{i}"
+                gte: "0.05"
+          - inspect:
+              wallet: "worker{i}"
+
+    # -------------------------------------------------------------------------
+    # Phase 3: Worker sends 5 NIGHT to bob.
+    # -------------------------------------------------------------------------
+    # Remaining funds are swept back to alice by the defer block above.
+    - for:
+        var: i
+        in:
+          range:
+            hi: 3
+        parallel: true
+        steps:
+          - send:
+              from: "worker{i}"
+              to: bob
+              name: "worker{i}_to_bob"
+              unshielded:
+                NIGHT: "5"
+          - wait:
+              confirmed: "worker{i}_to_bob"
+
+    # -------------------------------------------------------------------------
+    # Inspect final balances (Phase 4).
+    # -------------------------------------------------------------------------
+    - wait:
+        synced: alice
+    - wait:
+        synced: bob
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob

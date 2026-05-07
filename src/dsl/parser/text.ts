@@ -1,4 +1,4 @@
-import type { Stmt, NetworkName, LogLevel, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, TxInfoStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
+import type { Stmt, NetworkName, LogLevel, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, DestroyWalletStmt, TxInfoStmt, InspectContractStmt, GraphqlStmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // Line-oriented text syntax → Stmt
@@ -248,6 +248,21 @@ export function parseTextStmt(line: string): Stmt | null {
       return stmt;
     }
 
+    case 'destroy-wallet': {
+      // destroy-wallet <wallet> to <dest> [as <name>]
+      const toIdx = rest.indexOf('to');
+      if (toIdx === -1 || toIdx === 0)
+        throw new ParseError(`Usage: destroy-wallet <wallet> to <dest> [as <name>]`);
+      const wallet  = rest[0];
+      const afterTo = rest.slice(toIdx + 1);
+      const asIdx   = afterTo.indexOf('as');
+      const to      = afterTo[0];
+      if (!to) throw new ParseError(`destroy-wallet: destination required after "to"`);
+      const stmt: DestroyWalletStmt = { kind: 'destroy-wallet', wallet, to };
+      if (asIdx !== -1 && afterTo[asIdx + 1]) stmt.name = afterTo[asIdx + 1];
+      return stmt;
+    }
+
     case 'tx-info': {
       // tx-info <tx-name-or-hash>
       if (rest.length !== 1) throw new ParseError(`Usage: tx-info <tx-name-or-hash>`);
@@ -284,6 +299,6 @@ export function parseTextStmt(line: string): Stmt | null {
     }
 
     default:
-      throw new ParseError(`Unknown command "${cmd}". Commands: inspect, wait, sleep, config, logging, wallet, send, designate, dedesignate, deploy, mint, contract, chain-tip, new-wallet, sweep, tx-info, inspect-contract`);
+      throw new ParseError(`Unknown command "${cmd}". Commands: inspect, wait, sleep, config, logging, wallet, send, designate, dedesignate, deploy, mint, contract, chain-tip, new-wallet, sweep, destroy-wallet, tx-info, inspect-contract`);
   }
 }

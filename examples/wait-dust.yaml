@@ -3,6 +3,8 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
+        file: wait-dust.jsonl
+        fileLevel: debug
     - import: ./networks/preprod.yaml
     - import: ./secrets/alice.yaml
 

@@ -3,7 +3,7 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
-        file: scenario.jsonl
+        file: contract.jsonl
         fileLevel: debug
     - import: ./networks/preprod.yaml
 

@@ -78,10 +78,14 @@
         { "$ref": "#/$defs/ChainTipStep" },
         { "$ref": "#/$defs/NewWalletStep" },
         { "$ref": "#/$defs/SweepStep" },
+        { "$ref": "#/$defs/DestroyWalletStep" },
         { "$ref": "#/$defs/TxInfoStep" },
         { "$ref": "#/$defs/ExpectFailStep" },
         { "$ref": "#/$defs/InspectContractStep" },
-        { "$ref": "#/$defs/GraphqlStep" }
+        { "$ref": "#/$defs/GraphqlStep" },
+        { "$ref": "#/$defs/DeferStep" },
+        { "$ref": "#/$defs/ParallelStep" },
+        { "$ref": "#/$defs/ForStep" }
       ]
     },
 
@@ -533,6 +537,25 @@
       }
     },
 
+    "DestroyWalletStep": {
+      "type": "object",
+      "required": ["destroy-wallet"],
+      "additionalProperties": false,
+      "properties": {
+        "destroy-wallet": {
+          "type": "object",
+          "required": ["wallet", "to"],
+          "additionalProperties": false,
+          "description": "Sweep all funds from a wallet, wait for confirmation, then delete its on-disk sync-state cache.",
+          "properties": {
+            "wallet": { "type": "string", "description": "Wallet to sweep and destroy." },
+            "to":     { "type": "string", "description": "Destination wallet name or bech32 address." },
+            "name":   { "type": "string", "description": "Bind the sweep txHash for 'wait confirmed'." }
+          }
+        }
+      }
+    },
+
     "TxInfoStep": {
       "type": "object",
       "required": ["tx-info"],
@@ -616,6 +639,188 @@
             "name": {
               "type": "string",
               "description": "If provided, bind response.data under this name in the context result store."
+            }
+          }
+        }
+      }
+    },
+
+    "ParallelStep": {
+      "type": "object",
+      "required": ["parallel"],
+      "additionalProperties": false,
+      "properties": {
+        "parallel": {
+          "type": "array",
+          "description": "Run all listed steps concurrently. All branches must complete before execution continues (implicit barrier). import:, for:, and parallel: are not allowed inside a parallel block.",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/BodyStep" }
+        }
+      }
+    },
+
+    "ForRange": {
+      "description": "Iteration source for a for: loop.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["range"],
+          "additionalProperties": false,
+          "properties": {
+            "range": {
+              "type": "object",
+              "description": "Integer range. Iterates n from lo (inclusive) to hi (exclusive) by step.",
+              "additionalProperties": false,
+              "required": ["hi"],
+              "properties": {
+                "lo":   { "type": "integer", "description": "Start value (inclusive). Defaults to 0." },
+                "hi":   { "type": "integer", "description": "End value (exclusive)." },
+                "step": { "type": "integer", "minimum": 1, "description": "Step size. Defaults to 1." }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["list"],
+          "additionalProperties": false,
+          "properties": {
+            "list": {
+              "type": "array",
+              "description": "Explicit list of string values to iterate over.",
+              "minItems": 1,
+              "items": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+
+    "BodyStep": {
+      "description": "A DSL step allowed inside a for: or parallel: body. import:, for:, and parallel: are not permitted. defer: is allowed inside a for: body (registers per-iteration cleanup) but not inside a parallel: body.",
+      "oneOf": [
+        { "$ref": "#/$defs/CommentStep" },
+        { "$ref": "#/$defs/LoggingStep" },
+        { "$ref": "#/$defs/ConfigStep" },
+        { "$ref": "#/$defs/WalletStep" },
+        { "$ref": "#/$defs/InspectStep" },
+        { "$ref": "#/$defs/SendStep" },
+        { "$ref": "#/$defs/DesignateStep" },
+        { "$ref": "#/$defs/DedesignateStep" },
+        { "$ref": "#/$defs/DeployStep" },
+        { "$ref": "#/$defs/MintStep" },
+        { "$ref": "#/$defs/ContractStep" },
+        { "$ref": "#/$defs/WaitStep" },
+        { "$ref": "#/$defs/SleepStep" },
+        { "$ref": "#/$defs/ChainTipStep" },
+        { "$ref": "#/$defs/NewWalletStep" },
+        { "$ref": "#/$defs/SweepStep" },
+        { "$ref": "#/$defs/DestroyWalletStep" },
+        { "$ref": "#/$defs/TxInfoStep" },
+        { "$ref": "#/$defs/ExpectFailStep" },
+        { "$ref": "#/$defs/InspectContractStep" },
+        { "$ref": "#/$defs/GraphqlStep" }
+      ]
+    },
+
+    "ForBodyStep": {
+      "description": "A DSL step allowed inside a for: body. import:, for:, and parallel: are not permitted. defer: is permitted (registers per-iteration cleanup steps).",
+      "oneOf": [
+        { "$ref": "#/$defs/CommentStep" },
+        { "$ref": "#/$defs/LoggingStep" },
+        { "$ref": "#/$defs/ConfigStep" },
+        { "$ref": "#/$defs/WalletStep" },
+        { "$ref": "#/$defs/InspectStep" },
+        { "$ref": "#/$defs/SendStep" },
+        { "$ref": "#/$defs/DesignateStep" },
+        { "$ref": "#/$defs/DedesignateStep" },
+        { "$ref": "#/$defs/DeployStep" },
+        { "$ref": "#/$defs/MintStep" },
+        { "$ref": "#/$defs/ContractStep" },
+        { "$ref": "#/$defs/WaitStep" },
+        { "$ref": "#/$defs/SleepStep" },
+        { "$ref": "#/$defs/ChainTipStep" },
+        { "$ref": "#/$defs/NewWalletStep" },
+        { "$ref": "#/$defs/SweepStep" },
+        { "$ref": "#/$defs/DestroyWalletStep" },
+        { "$ref": "#/$defs/TxInfoStep" },
+        { "$ref": "#/$defs/ExpectFailStep" },
+        { "$ref": "#/$defs/InspectContractStep" },
+        { "$ref": "#/$defs/GraphqlStep" },
+        { "$ref": "#/$defs/DeferStep" }
+      ]
+    },
+
+    "DeferStep": {
+      "type": "object",
+      "required": ["defer"],
+      "additionalProperties": false,
+      "properties": {
+        "defer": {
+          "type": "array",
+          "description": "Steps to execute at scenario exit, even if the scenario fails (try/finally semantics). Multiple defer: blocks accumulate in declaration order; steps run LIFO at exit. defer: nesting is not allowed; parallel: and for: are allowed.",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/DeferBodyStep" }
+        }
+      }
+    },
+
+    "DeferBodyStep": {
+      "description": "A DSL step allowed inside a defer: body. defer: nesting is not permitted. parallel: and for: are allowed for concurrent cleanup actions.",
+      "oneOf": [
+        { "$ref": "#/$defs/ImportStep" },
+        { "$ref": "#/$defs/CommentStep" },
+        { "$ref": "#/$defs/LoggingStep" },
+        { "$ref": "#/$defs/ConfigStep" },
+        { "$ref": "#/$defs/WalletStep" },
+        { "$ref": "#/$defs/InspectStep" },
+        { "$ref": "#/$defs/SendStep" },
+        { "$ref": "#/$defs/DesignateStep" },
+        { "$ref": "#/$defs/DedesignateStep" },
+        { "$ref": "#/$defs/DeployStep" },
+        { "$ref": "#/$defs/MintStep" },
+        { "$ref": "#/$defs/ContractStep" },
+        { "$ref": "#/$defs/WaitStep" },
+        { "$ref": "#/$defs/SleepStep" },
+        { "$ref": "#/$defs/ChainTipStep" },
+        { "$ref": "#/$defs/NewWalletStep" },
+        { "$ref": "#/$defs/SweepStep" },
+        { "$ref": "#/$defs/DestroyWalletStep" },
+        { "$ref": "#/$defs/TxInfoStep" },
+        { "$ref": "#/$defs/ExpectFailStep" },
+        { "$ref": "#/$defs/InspectContractStep" },
+        { "$ref": "#/$defs/GraphqlStep" },
+        { "$ref": "#/$defs/ParallelStep" },
+        { "$ref": "#/$defs/ForStep" }
+      ]
+    },
+
+    "ForStep": {
+      "type": "object",
+      "required": ["for"],
+      "additionalProperties": false,
+      "properties": {
+        "for": {
+          "type": "object",
+          "required": ["var", "in", "steps"],
+          "additionalProperties": false,
+          "description": "Loop over a range or list of values. Use {varname} inside string fields of body steps to substitute the loop variable. for:, parallel:, and import: are not allowed in the body.",
+          "properties": {
+            "var": {
+              "type": "string",
+              "pattern": "^\\w+$",
+              "description": "Loop variable name (letters, digits, underscore). Use as {varname} in body steps."
+            },
+            "in": { "$ref": "#/$defs/ForRange" },
+            "parallel": {
+              "type": "boolean",
+              "description": "If true, all iterations run concurrently with an implicit barrier at the end. Defaults to false (sequential)."
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/ForBodyStep" },
+              "description": "Body steps executed for each iteration. Use {var} in string fields. defer: is permitted to register per-iteration cleanup."
             }
           }
         }

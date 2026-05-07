@@ -3,6 +3,8 @@ scenario:
   steps:
     - logging:
         consoleLevel: info
+        file: inspect-contract.jsonl
+        fileLevel: debug
 
     # Show entry points, ZK key files, and whether the contract exports a
     # ledger() decoder function.  No wallet or network connection is required.
