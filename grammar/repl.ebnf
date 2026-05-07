@@ -1,0 +1,263 @@
+(* ============================================================
+   Midnight TX DSL — REPL / text syntax grammar
+   EBNF (ISO 14977 style)
+
+   Notation:
+     rule = expr ;          rule definition
+     'lit'                  literal keyword (case-sensitive)
+     UPPER                  terminal class (defined at the end)
+     a b                    sequence
+     a | b                  alternation
+     [ a ]                  optional (zero or one)
+     { a }                  zero or more (Kleene star)
+     ( a )                  grouping
+     (* … *)                comment
+
+   Two-level structure:
+     1. Session grammar — stateful: a REPL session is a sequence of
+        lines, some of which open a "block" that accumulates body
+        lines until a closing "end" line.  Block nesting is not
+        permitted.  This level cannot be expressed as a context-free
+        grammar without auxiliary state; see the State section below.
+     2. Line grammar — each non-empty, non-comment line is one of the
+        stmt forms defined here.
+
+   Limitations of the text syntax vs YAML:
+     • expect-fail    — no text syntax; YAML only.
+     • graphql        — variables not supported; use YAML for queries
+                        with variables.
+     • wallet         — cache_paths not supported; use YAML for wallets
+                        with explicit cache directories.
+   ============================================================ *)
+
+
+(* ============================================================
+   Section 1 — Session state machine
+   ============================================================
+
+   The REPL operates in one of two modes.
+
+   Normal mode   (prompt "mn> "):
+     Each line is executed immediately.  The lines "parallel",
+     "defer", and any for-header open a block and switch to
+     block mode.
+
+   Block mode   (prompt "mn parallel> " / "mn for> " / "mn defer> "):
+     Lines accumulate as body steps until "end" is typed.
+     On "end" the accumulated block is executed as a single
+     statement.  Nesting (another parallel/defer/for inside a
+     block) is rejected at parse time.
+
+   REPL exit:
+     "exit", "quit", or Ctrl-D closes the session.  Any deferred
+     step groups are run in LIFO order before the process exits.
+
+   ============================================================ *)
+
+
+(* ============================================================
+   Section 2 — Session-level grammar
+   ============================================================ *)
+
+session     = { session_line } ;
+
+session_line =   empty_line
+               | comment_line
+               | 'exit' | 'quit'
+               | 'help' | '?'
+               | block_stmt
+               | 'import' PATH
+               | simple_stmt ;
+
+empty_line   = (* blank or whitespace-only *) ;
+comment_line = '#' { ANY_CHAR } ;
+
+(* Blocks accumulate body lines until "end": *)
+block_stmt   =   parallel_block
+               | defer_block
+               | for_block ;
+
+parallel_block = 'parallel' { block_line } 'end' ;
+defer_block    = 'defer'    { block_line } 'end' ;
+for_block      = for_header { block_line } 'end' ;
+
+(* Body lines inside a block — nesting and import are forbidden: *)
+block_line   =   empty_line
+               | comment_line
+               | simple_stmt ;
+
+
+(* ============================================================
+   Section 3 — Block header (for / for-parallel)
+   ============================================================ *)
+
+for_header   = ( 'for' | 'for-parallel' ) NAME 'in' iterable ;
+
+iterable     =   'range' '(' UINT ')'
+               | 'range' '(' INT ',' INT ')'
+               | 'range' '(' INT ',' INT ',' UINT ')'
+               | 'list' WORD { WORD } ;
+
+(* range(n)          ≡ range(0, n, 1)
+   range(lo, hi)     ≡ range(lo, hi, 1)
+   range(lo, hi, s)  iterates lo, lo+s, lo+2s, … while < hi
+   list v1 v2 …      iterates over the literal values            *)
+
+
+(* ============================================================
+   Section 4 — Simple (single-line) statements
+   ============================================================ *)
+
+simple_stmt  =   comment_stmt
+               | inspect_stmt
+               | wait_stmt
+               | sleep_stmt
+               | 'chain-tip'
+               | new_wallet_stmt
+               | sweep_stmt
+               | destroy_wallet_stmt
+               | tx_info_stmt
+               | inspect_contract_stmt
+               | graphql_stmt
+               | send_stmt
+               | designate_stmt
+               | dedesignate_stmt
+               | deploy_stmt
+               | mint_stmt
+               | contract_stmt
+               | config_stmt
+               | logging_stmt
+               | wallet_stmt ;
+
+
+(* ---- Utility / introspection ---- *)
+
+comment_stmt  = 'comment' TEXT ;
+               (* Logs TEXT at INFO level.  In REPL output "# text"
+                  is used as a display convention, but the "comment"
+                  command is the executable form. *)
+
+inspect_stmt  = 'inspect' NAME ;
+
+wait_stmt     = 'wait' wait_cond ;
+wait_cond     =   'synced'    NAME
+               |  'confirmed' NAME
+               |  'dust'      NAME 'gte' AMOUNT ;
+
+sleep_stmt    = 'sleep' NUMBER ;
+
+(* ---- Wallet management ---- *)
+
+new_wallet_stmt     = 'new-wallet' NAME ;
+
+wallet_stmt         = 'wallet' NAME WORD { WORD } ;
+                      (* NAME = wallet identifier, WORD… = 24-word BIP39
+                         mnemonic (space-separated).  PGP-armored
+                         ciphertext is also accepted as a single WORD. *)
+
+sweep_stmt          = 'sweep' 'from' NAME 'to' DEST [ 'as' NAME ] ;
+
+destroy_wallet_stmt = 'destroy-wallet' NAME 'to' DEST [ 'as' NAME ] ;
+
+
+(* ---- Transactions ---- *)
+
+send_stmt    = 'send' AMOUNT [ TOKEN ] 'from' NAME 'to' DEST
+               [ 'shielded' ] [ 'as' NAME ] ;
+              (* TOKEN defaults to NIGHT when omitted.
+                 Without 'shielded' the unshielded pool is used.
+                 Only one token per send statement; use multiple
+                 statements for multi-token transfers.           *)
+
+designate_stmt   = 'designate'   NAME [ 'to' DEST ] [ 'as' NAME ] ;
+dedesignate_stmt = 'dedesignate' NAME               [ 'as' NAME ] ;
+
+deploy_stmt  = 'deploy' PATH 'from' NAME
+               [ 'witnesses' PATH ] [ 'as' NAME ] ;
+
+mint_stmt    = 'mint' AMOUNT 'from' NAME 'at' NAME
+               'managed' PATH
+               [ 'unshielded' ] [ 'token' NAME ] [ 'as' NAME ] ;
+              (* 'managed' is required.  Pool defaults to shielded.
+                 'token NAME' binds the resulting token-type ID.  *)
+
+tx_info_stmt = 'tx-info' NAME ;
+              (* NAME is a bound transaction name or a raw hex hash. *)
+
+
+(* ---- Contract operations ---- *)
+
+contract_stmt         = 'contract' NAME [ 'managed' PATH ] ;
+                        (* NAME = hex address or bound deploy name *)
+
+inspect_contract_stmt = 'inspect-contract' PATH ;
+
+
+(* ---- GraphQL ---- *)
+
+graphql_stmt = 'graphql' QUOTED_STRING [ 'as' NAME ] ;
+              (* QUOTED_STRING is the GraphQL query, single- or
+                 double-quoted.  Variables are not supported in text
+                 syntax; use YAML for parameterised queries.       *)
+
+
+(* ---- Configuration ---- *)
+
+config_stmt  = 'config' config_sub ;
+config_sub   =   'network' NETWORK
+               | 'indexer' URL
+               | 'relay'   URL
+               | 'proof'   URL ;
+
+logging_stmt = 'logging' logging_sub ;
+logging_sub  =   LEVEL
+               | 'file' PATH [ LEVEL ] ;
+
+
+(* ============================================================
+   Section 5 — Terminals
+   ============================================================ *)
+
+NAME    = /\w+/
+          (* letters, digits, underscore; used for wallet names,
+             loop variables, and bound identifiers             *) ;
+
+WORD    = /\S+/
+          (* any non-whitespace sequence; not further validated *) ;
+
+TEXT    = WORD { WORD }
+          (* one or more whitespace-separated words            *) ;
+
+PATH    = /\S+/
+          (* filesystem path; ~/ prefix is expanded to $HOME  *) ;
+
+URL     = /\S+/
+          (* URL with scheme; no spaces                        *) ;
+
+DEST    = /\S+/
+          (* wallet name (NAME) or bech32 address              *) ;
+
+TOKEN   = /\S+/
+          (* token name (e.g. NIGHT) or 64-hex-char token ID  *) ;
+
+AMOUNT  = /[0-9]+(\.[0-9]+)?/
+          (* decimal, e.g. "5" or "0.001"; implied decimal
+             places depend on the statement context            *) ;
+
+NUMBER  = /[0-9]+(\.[0-9]+)?/
+          (* non-negative decimal; used by sleep               *) ;
+
+INT     = /-?[0-9]+/
+          (* signed integer; used in for-range lo/hi          *) ;
+
+UINT    = /[0-9]+/
+          (* non-negative integer; used in for-range n and step *) ;
+
+NETWORK = 'mainnet' | 'preprod' | 'preview' | 'undeployed' ;
+
+LEVEL   = 'trace' | 'debug' | 'info' | 'warn' | 'error' ;
+
+QUOTED_STRING = '"' /[^"]*/ '"'
+              | "'" /[^']*/ "'" ;
+
+ANY_CHAR = (* any character except newline *) ;
