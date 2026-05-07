@@ -26,7 +26,7 @@ type Step =
   | {kind: 'create-show';    name:     string; mnemonic: string}
   | {kind: 'add-name';       draft:    string}
   | {kind: 'add-mnemonic';   name:     string; draft: string}
-  | {kind: 'add-passphrase'; name:     string; mnemonic: string; draft: string}
+  | {kind: 'add-passphrase'; name:     string; mnemonic: string; isNew: boolean; draft: string}
   | {kind: 'unlock';         idx:      number; draft: string}
   | {kind: 'working';        msg:      string}
   | {kind: 'error';          msg:      string};
@@ -83,7 +83,7 @@ export default function Keys({network, walletSync, onWorkInProgress}: Props) {
 
     // create-show: Enter to advance to passphrase step
     if (step.kind === 'create-show' && key.return) {
-      setStep({kind: 'add-passphrase', name: step.name, mnemonic: step.mnemonic, draft: ''});
+      setStep({kind: 'add-passphrase', name: step.name, mnemonic: step.mnemonic, isNew: true, draft: ''});
       return;
     }
 
@@ -135,13 +135,13 @@ export default function Keys({network, walletSync, onWorkInProgress}: Props) {
   function handleMnemonicSubmit(value: string) {
     if (step.kind !== 'add-mnemonic') return;
     const mnemonic = value.trim();
-    if (mnemonic) setStep({kind: 'add-passphrase', name: step.name, mnemonic, draft: ''});
+    if (mnemonic) setStep({kind: 'add-passphrase', name: step.name, mnemonic, isNew: false, draft: ''});
   }
 
   function handlePassphraseSubmit(value: string) {
     if (step.kind !== 'add-passphrase') return;
     const passphrase = value.trim();
-    const {name, mnemonic} = step;
+    const {name, mnemonic, isNew} = step;
     if (!passphrase) return;
     setStep({kind: 'working', msg: 'Deriving addresses and encrypting…'});
     void (async () => {
@@ -153,7 +153,7 @@ export default function Keys({network, walletSync, onWorkInProgress}: Props) {
           addresses: {[network.name]: addrs},
           encryptedMnemonic,
         };
-        addWallet(entry, mnemonic);
+        addWallet(entry, mnemonic, isNew);
         setCursor(wallets.length); // new wallet will be appended here
         setStep({kind: 'list'});
       } catch (e) {

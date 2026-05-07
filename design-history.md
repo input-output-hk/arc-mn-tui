@@ -622,3 +622,201 @@ Log file paths in YAML scenarios are now resolved relative to the YAML file's ow
 **Consequence for examples**: each example now specifies its own name as the log file (e.g. `examples/parallel.yaml` uses `file: parallel.jsonl`). The log file always appears alongside the scenario file regardless of where the CLI is invoked.
 
 **REPL**: the REPL has no associated file, so log file paths entered interactively are still relative to CWD. This is the correct and expected behaviour for an interactive session.
+
+---
+
+## Implementation Phase 6: For Loops
+
+### Design
+
+`for:` loops iterate over a range or list of values, executing a body of steps for each value. The loop variable is substituted into string fields of body steps using `{varname}` syntax. Two execution modes are supported:
+
+- **Sequential** (`parallel: false`, the default): iterations run one after another.
+- **Parallel** (`parallel: true`): all iterations run concurrently with an implicit barrier at the end (`for-parallel` in REPL syntax).
+
+### Variable binding via `{varname}` interpolation
+
+Rather than introducing scoped environments or threading `vars` through every handler signature, `applyVars(stmt, vars)` pre-processes the AST node for each iteration before passing it to `executeStmt`. The function returns a shallow copy with all string fields interpolated. For parallel iterations, each iteration captures its own frozen `vars` snapshot in the closure, preventing cross-iteration clobbering even though all iterations share the same `ExecutionContext`.
+
+`{varname}` in string fields (e.g. `name: "tx{i}"`, `from: "{wallet}"`) expands to the loop variable's current value. Unknown `{varname}` references are left unchanged.
+
+### `ForRange` discriminated union
+
+```typescript
+type ForRange =
+  | { kind: 'range'; lo: number; hi: number; step: number }
+  | { kind: 'list';  values: string[] };
+```
+
+**YAML syntax:**
+```yaml
+in:
+  range: { hi: 10 }          # 0..9, step 1 (lo and step optional)
+  range: { lo: 2, hi: 8 }    # 2..7, step 1
+  range: { lo: 0, hi: 9, step: 3 }  # 0, 3, 6
+  list: [alice, bob, charlie]
+```
+
+**REPL syntax:**
+```
+for i in range(10)
+for i in range(2, 8)
+for i in range(0, 9, 3)
+for wallet in list alice bob charlie
+for-parallel wallet in list alice bob charlie
+```
+
+### Nesting restriction
+
+`for:`, `parallel:`, and `import:` are rejected inside loop bodies (and `parallel:` bodies) with a parse error. This keeps the execution model flat and avoids combinatorial complexity. Nesting may be reconsidered in a future iteration.
+
+### Wallet concurrency constraint (parallel for)
+
+The same constraint as `parallel:` applies: each iteration of a `for-parallel` loop must use a distinct wallet. The loop variable typically satisfies this naturally (e.g. iterating over `[worker0, worker1, worker2]`).
+
+### `yaml-to-repl` converter
+
+`for:` steps are emitted as `for [var] in [range] / for-parallel [var] in [range]` followed by indented body steps and `end`. Range is converted back to text form (`range(n)`, `range(lo, hi)`, `range(lo, hi, step)`, or `list v1 v2 ...`).
+
+### Schema update
+
+`BodyStep` is introduced as a subset of `Step` that excludes `import:`, `for:`, and `parallel:`. Both `parallel:` and `for:` body steps now reference `BodyStep` rather than `Step`.
+
+## Implementation Phase 7: Defer Statement
+
+### Motivation
+
+`parallel-for.yaml` demonstrates a pattern where a temporary wallet (`carol`) is created mid-scenario. Without cleanup, any failure after the `new-wallet` step strands funds in carol's wallet. A `defer:` statement provides Go-style try/finally semantics scoped to the whole scenario.
+
+### Semantics
+
+- `defer:` takes a list of steps (the cleanup body) and registers them in `ExecutionContext.deferredSteps`.
+- `executeScenario` wraps the main step loop in `try/finally`; the finally block iterates `deferredSteps` in **LIFO order** (last registered = first executed), matching Go's `defer` stack behavior.
+- Each deferred step is individually error-isolated: a failure in one deferred step is logged as a warning but does not prevent subsequent deferred steps from running.
+- Multiple `defer:` blocks in a single scenario accumulate: steps from the first `defer:` run last.
+- In the REPL, deferred steps run when the session closes (Ctrl-D / `exit`).
+
+### Restrictions
+
+`for:`, `parallel:`, and `defer:` are not allowed inside a `defer:` body (nesting not supported). `import:` **is** allowed inside `defer:` bodies (useful for shared cleanup files).
+
+### REPL syntax
+
+```
+mn> defer
+mn defer>   sweep from carol to alice
+mn defer> end
+```
+
+The REPL accumulates body lines exactly like `parallel` and `for` blocks. The `defer` block is executed immediately on `end` (registering the steps); the steps themselves run at REPL close.
+
+### Schema
+
+`DeferStep` added to `Step.oneOf`. A new `DeferBodyStep` definition (same as `BodyStep` plus `ImportStep`, minus `ForStep`/`ParallelStep`/`DeferStep`) is used for defer body validation.
+
+### yaml-to-repl
+
+`defer:` is emitted as `defer` / indented body / `end`, consistent with `parallel:`.
+
+## Fast-Sync Pre-Seeding for New Wallets
+
+### Problem
+
+The Midnight SDK offers no "start from tip" API. When `startAndSync()` is called for a wallet with no local cache, it calls `startWithSecretKeys()` which walks the entire chain from genesis — potentially many minutes for a mature testnet. This makes `new-wallet:` followed by any sync operation (explicit `wait: synced:` or implicit auto-sync on `send`) very slow in practice.
+
+### Approach
+
+`preSeedSyncState(newWallet, reference, network)` synthesises valid "empty at the current tip" serialised wallet states for all three SDK sub-wallets (shielded, unshielded, dust) and writes them to disk. Concretely, it:
+
+1. Serialises the reference wallet's three facades to extract the current chain `offset` and `protocolVersion` (both opaque bigints encoded as decimal strings by Effect Schema).
+2. Constructs minimal snapshots for the new wallet's public keys: an empty `ZswapLocalState`, empty `availableUtxos`/`pendingUtxos`, and an empty `DustLocalState(dustParams)`.
+3. Saves all three `.dat` files to the new wallet's cache directory.
+
+When `startAndSync()` subsequently runs, it finds the `.dat` files and calls `restore()` instead of `startWithSecretKeys()`. The wallet connects to the chain at the tip and declares itself synced within seconds.
+
+`preSeedSyncState` is a no-op if the cache already contains state files, making it safe to call redundantly.
+
+### Restriction: new wallets only
+
+Pre-seeding is **only ever applied to wallets whose address was generated by the app** (`isNew: true`, set only in `generateWallet()`). Wallets imported from a user-supplied mnemonic (Lace, Midnight Wallet, etc.) may have prior on-chain history; pre-seeding would cause those transactions to be permanently invisible. Even if no local cache files exist, imported wallets must sync from genesis.
+
+The `isNew` flag is set on `WalletInstance`:
+- DSL: `generateWallet()` sets `isNew: true`; `deriveKeys()` always sets `isNew: false`
+- TUI: Keys.tsx tags the `add-passphrase` step with `isNew: true` for the create flow and `isNew: false` for the import flow; this propagates to `useWalletSync` via `useWallet.isActiveWalletNew`
+
+### Lazy callback: `preSeedFn`
+
+The timing challenge: `new-wallet:` runs before other wallets have started syncing (no facade available), but `startAndSync()` is called later (at the first `wait: synced:`, `send:`, etc.) when facades are running. Pre-seeding must therefore be deferred.
+
+`WalletInstance.preSeedFn: (() => Promise<void>) | null` is a lazy callback:
+- Set at `new-wallet:` time by `executeNewWallet`, closing over `ctx` to find a reference wallet at call time
+- Invoked by `startAndSync()` in `wallet.ts` before any sync logic runs, then immediately cleared
+- Covers **all** call sites — both explicit (`wait: synced:`) and implicit (`sendTokens`, `designateForDust`, etc.)
+
+The TUI sets `preSeedFn` in `useWalletSync` when `isNew=true`, using `instanceRef.current` (the previously active wallet) as the reference.
+
+### Fallback
+
+If no reference wallet with a running facade is available when `preSeedFn` fires, `preSeedSyncState` returns early and `startAndSync` falls through to the normal genesis sync. Pre-seeding is best-effort.
+
+## Empty-Reference Cache for Fast New-Wallet Sync
+
+### Problem
+
+New wallets created by `new-wallet:` (or in the TUI) were slow to sync because all three sub-wallets started from genesis:
+
+- **Shielded** — must replay the full ZSwap commitment tree (~6,500+ events)
+- **Unshielded** — must scan all transaction history
+- **Dust** — must replay the full dust commitment tree (~263,000+ events); the dominant cost
+
+Running three wallets in parallel (as in `load-test.yaml`) caused 3+ GB memory usage and OOM crashes.
+
+### Approach: Empty-Reference Cache
+
+A dedicated "empty reference" wallet is maintained on disk at:
+
+```
+{XDG_CACHE_HOME|~/.cache}/mn-tui/empty-ref/{network}/
+  mnemonic.txt     — plain text; safe because funds are NEVER sent here
+  shielded.dat     — serialised ShieldedWallet state at chain tip
+  unshielded.dat   — serialised UnshieldedWallet state at chain tip
+  dust.dat         — serialised DustWallet state at chain tip
+```
+
+On first use this wallet syncs from genesis (one-time cost). On subsequent runs it restores from the saved state and syncs only the delta since last use. The result is made available in-process via `ensureEmptyRefCache(network)` with a singleton Promise per network so concurrent `new-wallet` calls share a single sync.
+
+### How Pre-Seeding Uses the Empty Reference
+
+`preSeedSyncState(newWallet, network)` builds wallet-specific snapshots:
+
+| Sub-wallet | State blob source | Personal data |
+|---|---|---|
+| Shielded | Reference's `ZswapLocalState` hex (global tree, no coins) | New wallet's `publicKeys`; empty `coinHashes` |
+| Unshielded | Empty `{ availableUtxos: [], pendingUtxos: [] }` | New wallet's `publicKey`; reference's `appliedId` cursor |
+| Dust | Reference's dust blob directly | None needed — `dustCfg.dustSecretKey` governs future events |
+
+The dust blob is safe to copy because the reference wallet is empty: its personal dust coin records are empty, so only the global commitment tree is present.
+
+### Persistent vs. Ephemeral Wallets
+
+- **Wallets with `cachePaths.syncState`** (TUI, explicitly configured DSL wallets): states are written to disk. `startAndSync` reads them via `loadSyncState` on the next run.
+- **Ephemeral DSL wallets** (no `cache_paths:` — e.g. `new-wallet: carol`): states are stored in `instance.seedStates` (new in-memory field on `WalletInstance`). `startAndSync` consumes them once via the `else if (seedStates?.*)` branches. No disk space used.
+
+### Feature Flag
+
+`EMPTY_REF_CACHE_ENABLED` in `src/core/wallet.ts`. Set to `false` to revert to genesis sync for all new wallets.
+
+## `destroy-wallet` Statement
+
+Sweeps all funds to a specified destination, waits for the sweep transaction to confirm, stops the wallet facade, then deletes the on-disk sync-state cache directory. The cache is only deleted after confirmation, guaranteeing funds are not stranded if the transaction fails.
+
+```yaml
+- destroy-wallet:
+    wallet: worker0
+    to: alice
+    name: destroy_worker0   # optional — bind for wait confirmed
+```
+
+Text/REPL syntax: `destroy-wallet <wallet> to <dest> [as <name>]`
+
+If the wallet has no funds (sweep is a no-op), the cache is still deleted.

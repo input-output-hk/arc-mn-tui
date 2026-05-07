@@ -8,6 +8,7 @@ import {
   deriveKeys,
   computeAddresses,
   startAndSync,
+  preSeedSyncState,
   sendTokens,
   designateForDust,
   dedesignateFromDust,
@@ -121,9 +122,10 @@ function computeDustAccruing(
 // ---------------------------------------------------------------------------
 
 export function useWalletSync(
-  mnemonic: string | undefined,
-  network:  NetworkConfig,
-  paused  = false,
+  mnemonic:  string | undefined,
+  network:   NetworkConfig,
+  paused   = false,
+  isNew    = false,
 ): WalletSyncState {
   const [syncState,          setSyncState]          = useState<SyncCore>(SYNC_IDLE);
   const [cacheLoading,       setCacheLoading]       = useState(false);
@@ -183,6 +185,16 @@ export function useWalletSync(
 
         setWalletAddress(addrs.unshielded);
         setDustAddress(addrs.dust);
+
+        // For freshly generated wallets, register a lazy pre-seed callback.
+        // Uses the empty-reference cache — no running reference wallet needed.
+        // Imported wallets must never be pre-seeded: they may have prior
+        // on-chain history that would be missed if we skipped genesis scan.
+        if (isNew) {
+          instance.preSeedFn = async () => {
+            await preSeedSyncState(instance, network);
+          };
+        }
 
         // Connect to the chain and wait for the first fully-synced state.
         // onRestoreComplete fires after all WASM restore() calls are done and

@@ -1,6 +1,7 @@
 import type { NetworkName } from '../../core/network.js';
 import { buildNetworkConfig, type NetworkConfig } from '../../core/network.js';
 import type { WalletInstance } from '../../core/wallet.js';
+import type { Stmt } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // Tx result — stored by name for use in wait confirmed
@@ -25,6 +26,10 @@ export class ExecutionContext {
   tokens     = new Map<string, string>();
   /** Named arbitrary result bindings — set by graphql (name:). */
   results    = new Map<string, unknown>();
+  /** Step groups registered by defer: — executed at scenario exit (try/finally).
+   *  Each entry is one defer: block; groups run LIFO, steps within each group
+   *  run in declaration order. */
+  deferredSteps: Stmt[][] = [];
 
   setNetwork(name: NetworkName, overrides: { nodeUrl?: string; indexerUrl?: string; proofServerUrl?: string } = {}): void {
     this.network = buildNetworkConfig(name, overrides);

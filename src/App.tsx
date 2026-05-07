@@ -32,9 +32,9 @@ export default function App() {
   const [menuActive,        setMenuActive]       = useState(false);
   const [workInProgress,    setWorkInProgress]   = useState(false);
 
-  const {activeIndex, getMnemonic, setNetwork} = useWallet();
+  const {activeIndex, getMnemonic, setNetwork, isActiveWalletNew} = useWallet();
   const mnemonic   = getMnemonic(activeIndex);
-  const walletSync = useWalletSync(mnemonic, network, paused);
+  const walletSync = useWalletSync(mnemonic, network, paused, isActiveWalletNew);
 
   // Poll for new log lines every 5 s; only updates state when count actually changes.
   useEffect(() => {

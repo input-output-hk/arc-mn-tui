@@ -125,6 +125,16 @@ export interface SweepStmt {
   name?: string;
 }
 
+export interface DestroyWalletStmt {
+  kind:   'destroy-wallet';
+  /** Wallet to sweep and whose cache to delete. */
+  wallet: string;
+  /** Destination for any remaining funds. */
+  to:     string;
+  /** Optional name to bind the sweep txHash for use with "wait confirmed". */
+  name?:  string;
+}
+
 export interface TxInfoStmt {
   kind: 'tx-info';
   tx:   string;
@@ -148,10 +158,31 @@ export interface GraphqlStmt {
   name?:      string;
 }
 
+export interface DeferStmt {
+  kind:  'defer';
+  /** Steps to execute at scenario exit, even on failure (try/finally semantics). */
+  steps: Stmt[];
+}
+
 export interface ParallelStmt {
   kind:  'parallel';
   /** Each element is an independent concurrent branch (single statement). */
   steps: Stmt[];
+}
+
+export type ForRange =
+  | { kind: 'range'; lo: number; hi: number; step: number }
+  | { kind: 'list';  values: string[] };
+
+export interface ForStmt {
+  kind:     'for';
+  /** Loop variable name; available as {varname} in string fields of body steps. */
+  var:      string;
+  in:       ForRange;
+  /** If true, all iterations run concurrently with an implicit barrier at the end. */
+  parallel: boolean;
+  /** Body steps. for: and parallel: are not allowed here. */
+  steps:    Stmt[];
 }
 
 export type Stmt =
@@ -171,11 +202,14 @@ export type Stmt =
   | ChainTipStmt
   | NewWalletStmt
   | SweepStmt
+  | DestroyWalletStmt
   | TxInfoStmt
   | ExpectFailStmt
   | InspectContractStmt
   | GraphqlStmt
-  | ParallelStmt;
+  | DeferStmt
+  | ParallelStmt
+  | ForStmt;
 
 export interface Scenario {
   name:  string;

@@ -1,7 +1,7 @@
 import * as fs   from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
-import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt, ParallelStmt } from '../ast.js';
+import type { Scenario, Stmt, NetworkName, LogLevel, WaitCondition, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, CommentStmt, SleepStmt, NewWalletStmt, SweepStmt, DestroyWalletStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt, DeferStmt, ParallelStmt, ForStmt, ForRange } from '../ast.js';
 
 // ---------------------------------------------------------------------------
 // YAML → AST
@@ -230,6 +230,14 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
       return [stmt];
     }
 
+    case 'destroy-wallet': {
+      if (typeof body?.wallet !== 'string') throw new Error(`${loc}.destroy-wallet: "wallet" must be a string`);
+      if (typeof body?.to     !== 'string') throw new Error(`${loc}.destroy-wallet: "to" must be a string`);
+      const stmt: DestroyWalletStmt = { kind: 'destroy-wallet', wallet: body.wallet, to: body.to };
+      if (typeof body?.name === 'string') stmt.name = body.name;
+      return [stmt];
+    }
+
     case 'tx-info': {
       if (typeof body?.tx !== 'string' && typeof body?.hash !== 'string')
         throw new Error(`${loc}.tx-info: "tx" (binding name) or "hash" (raw hex) must be a string`);
@@ -274,29 +282,120 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
       return [stmt];
     }
 
+    case 'defer': {
+      if (!Array.isArray(body))
+        throw new Error(`${loc}.defer: body must be an array of steps`);
+      if (body.length === 0)
+        throw new Error(`${loc}.defer: must have at least one step`);
+      const steps = parseDeferSteps(body, baseDir, `${loc}.defer`);
+      const stmt: DeferStmt = { kind: 'defer', steps };
+      return [stmt];
+    }
+
     case 'parallel': {
       if (!Array.isArray(body))
         throw new Error(`${loc}.parallel: body must be an array of steps`);
       if (body.length === 0)
         throw new Error(`${loc}.parallel: must have at least one step`);
-      const steps: Stmt[] = [];
-      for (let i = 0; i < body.length; i++) {
-        // Disallow import: inside parallel — it expands to an unknown number of
-        // statements which cannot be wrapped in a single-statement branch.
-        if (typeof body[i] === 'object' && body[i] !== null && 'import' in body[i])
-          throw new Error(`${loc}.parallel[${i}]: import is not allowed inside a parallel block`);
-        const expanded = parseStep(body[i], i, baseDir);
-        if (expanded.length !== 1)
-          throw new Error(`${loc}.parallel[${i}]: step must expand to exactly one statement`);
-        steps.push(expanded[0]);
-      }
+      const steps = parseBodySteps(body, baseDir, `${loc}.parallel`);
       const stmt: ParallelStmt = { kind: 'parallel', steps };
+      return [stmt];
+    }
+
+    case 'for': {
+      if (typeof body !== 'object' || body === null)
+        throw new Error(`${loc}.for: body must be an object`);
+      if (typeof body.var !== 'string' || body.var.length === 0)
+        throw new Error(`${loc}.for: "var" must be a non-empty string`);
+      if (typeof body.in !== 'object' || body.in === null)
+        throw new Error(`${loc}.for: "in" must be an object with a "range" or "list" key`);
+
+      let forRange: ForRange;
+      if ('range' in body.in) {
+        const r = body.in.range;
+        if (typeof r !== 'object' || r === null)
+          throw new Error(`${loc}.for.in.range: must be an object`);
+        if (r.lo != null && (typeof r.lo !== 'number' || !Number.isInteger(r.lo)))
+          throw new Error(`${loc}.for.in.range: "lo" must be an integer`);
+        const lo = r.lo != null ? (r.lo as number) : 0;
+        if (typeof r.hi !== 'number' || !Number.isInteger(r.hi))
+          throw new Error(`${loc}.for.in.range: "hi" must be an integer`);
+        const step = r.step != null ? Number(r.step) : 1;
+        if (!Number.isInteger(step) || step < 1)
+          throw new Error(`${loc}.for.in.range: "step" must be a positive integer`);
+        forRange = { kind: 'range', lo, hi: r.hi as number, step };
+      } else if ('list' in body.in) {
+        const l = body.in.list;
+        if (!Array.isArray(l) || l.length === 0)
+          throw new Error(`${loc}.for.in.list: must be a non-empty array`);
+        forRange = {
+          kind: 'list',
+          values: (l as unknown[]).map((v, idx) => {
+            if (typeof v !== 'string')
+              throw new Error(`${loc}.for.in.list[${idx}]: must be a string`);
+            return v;
+          }),
+        };
+      } else {
+        throw new Error(`${loc}.for.in: must have either a "range" or "list" key`);
+      }
+
+      if (!Array.isArray(body.steps) || body.steps.length === 0)
+        throw new Error(`${loc}.for: "steps" must be a non-empty array`);
+      const steps = parseBodySteps(body.steps, baseDir, `${loc}.for.steps`);
+
+      const stmt: ForStmt = {
+        kind:     'for',
+        var:      body.var as string,
+        in:       forRange,
+        parallel: body.parallel === true,
+        steps,
+      };
       return [stmt];
     }
 
     default:
       throw new Error(`${loc}: unknown statement kind "${kind}"`);
   }
+}
+
+/** Parse body steps for defer: blocks.
+ *  Allows the same statements as top-level steps except defer: — nesting is not supported.
+ *  parallel: and for: are allowed so that cleanup actions can run concurrently. */
+function parseDeferSteps(rawSteps: Raw[], baseDir: string, loc: string): Stmt[] {
+  const steps: Stmt[] = [];
+  for (let i = 0; i < rawSteps.length; i++) {
+    const raw = rawSteps[i];
+    if (typeof raw === 'object' && raw !== null) {
+      if ('defer' in raw) {
+        throw new Error(`${loc}[${i}]: "defer" is not allowed inside a defer body`);
+      }
+    }
+    const expanded = parseStep(raw, i, baseDir);
+    steps.push(...expanded);
+  }
+  return steps;
+}
+
+/** Parse body steps for for: and parallel: blocks.
+ *  Rejects import:, for:, and parallel: — nesting is not supported. */
+function parseBodySteps(rawSteps: Raw[], baseDir: string, loc: string): Stmt[] {
+  const steps: Stmt[] = [];
+  for (let i = 0; i < rawSteps.length; i++) {
+    const raw = rawSteps[i];
+    if (typeof raw === 'object' && raw !== null) {
+      for (const forbidden of ['import', 'for', 'parallel']) {
+        if (forbidden in raw) {
+          throw new Error(`${loc}[${i}]: "${forbidden}" is not allowed inside a for or parallel body`);
+        }
+      }
+    }
+    const expanded = parseStep(raw, i, baseDir);
+    if (expanded.length !== 1)
+      throw new Error(`${loc}[${i}]: step must expand to exactly one statement`);
+    steps.push(expanded[0]);
+  }
+  return steps;
 }
 
 function parseStepList(rawSteps: Raw[], baseDir: string): Stmt[] {

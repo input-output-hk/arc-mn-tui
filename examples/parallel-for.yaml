@@ -1,0 +1,85 @@
+scenario:
+  name: parallel-for-send
+  steps:
+    - logging:
+        consoleLevel: info
+        file: parallel-for.jsonl
+        fileLevel: debug
+    - import: ./secrets/alice.yaml
+    - import: ./secrets/bob.yaml
+    - import: ./networks/preprod.yaml
+
+    # Generate a fresh wallet for carol to receive tokens in this example.
+    # Note: alice and bob sending to each other cannot be expressed with a
+    # single-variable for-parallel loop (only one wallet name is available per
+    # iteration). For the alice↔bob pattern, see parallel.yaml instead.
+    - new-wallet:
+        name: carol
+
+    # Register a cleanup step: sweep carol's remaining funds back to alice.
+    # Carol only receives unshielded NIGHT, so the sweep is unshielded and
+    # fees are paid in NIGHT — no DUST is required.
+    # This runs at scenario exit even if the scenario fails partway through,
+    # keeping carol as a temporary, transient wallet without stranding funds.
+    - defer:
+        - designate:
+            wallet: carol
+        - wait:
+            dust:
+              wallet: carol
+              gte: "0.15"
+        - sweep:
+            from: carol
+            to: alice
+            name: carol_sweep
+
+    # Sync alice and bob so their balances are known up front.
+    - wait:
+        synced: alice
+    - wait:
+        synced: bob
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob
+
+
+    # Use a parallel for loop over [alice, bob]: each iteration runs
+    # concurrently and sends 10 NIGHT to carol. The loop variable {wallet}
+    # is substituted into the 'from' and 'name' fields at runtime.
+    #
+    # Both sends are submitted simultaneously; the implicit barrier after
+    # the loop body waits for all iterations to complete before continuing.
+    - for:
+        var: wallet
+        in:
+          list: [alice, bob]
+        parallel: true
+        steps:
+          - send:
+              from: "{wallet}"
+              to: carol
+              name: "{wallet}_to_carol"
+              unshielded:
+                NIGHT: "10"
+
+    # Wait for each transaction to confirm. The names were bound per-iteration
+    # above using the {wallet} variable.
+    - wait:
+        confirmed: alice_to_carol
+    - wait:
+        confirmed: bob_to_carol
+
+    # Re-sync and inspect final balances.
+    - wait:
+        synced: alice
+    - wait:
+        synced: bob
+    - wait:
+        synced: carol
+    - inspect:
+        wallet: alice
+    - inspect:
+        wallet: bob
+    - inspect:
+        wallet: carol

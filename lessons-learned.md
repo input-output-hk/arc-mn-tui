@@ -387,3 +387,33 @@ assert !device_registered "device already registered";
 // Correct:
 assert(device_registered == false, "device already registered");
 ```
+
+---
+
+## 25. ZswapLocalState must not be freshly initialised for pre-seeding
+
+**Problem:** When pre-seeding a new wallet's shielded sync state, the initial implementation created `new ledger.ZswapLocalState()` to produce an empty tree. This initialises the ZSwap commitment tree at index 0. When the syncing wallet receives its first chain events (which start at the current chain tip index, e.g. 6561), the WASM layer rejects them: _"values inserted non-linearly into zswap commitment tree; expected to insert index 0, but received 6561"_.
+
+The same error occurs for the dust sub-wallet if its serialised state is crafted with a freshly initialised tree.
+
+**Fix:** Copy the reference wallet's `refSh.state` blob (the serialised `ZswapLocalState`) directly into the shielded snapshot. This is the global commitment tree at the current tip — it contains no personal coin data. Personal shielded coins are tracked separately in `coinHashes`, which is explicitly set to `{}` so the new wallet starts with no spendable coins.
+
+The dust sub-wallet is omitted from pre-seeding entirely: its serialised state mixes global commitment-tree data with the reference wallet's personal dust coins in a way that cannot be cleanly separated.
+
+---
+
+## 26. DSL wallets must not auto-derive cache paths
+
+**Problem:** `startAndSync` previously auto-derived `cachePaths.syncState` (under `~/.cache/mn-tui/...`) for any wallet that didn't specify one explicitly. This caused every DSL wallet — including temporary wallets like `carol` — to write persistent sync state to disk.
+
+**Fix:** Removed the auto-derive block from `startAndSync` and from `preSeedSyncState`. Cache is now used only when `cache_paths:` is explicitly set in the YAML (or when the TUI sets `instance.cachePaths.syncState` directly before calling `startAndSync`). The TUI was unaffected because it already sets `cachePaths.syncState` via `syncStateDirForWallet` before calling `startAndSync`.
+
+## 27. Preprod relay closes WebSocket connections under concurrent load
+
+**Problem:** The preprod relay (`wss://rpc.preprod.midnight.network`) intermittently closes WebSocket connections with `1000 Normal Closure` during `submitAndWatchExtrinsic`. This was observed consistently when three wallets submitted transactions simultaneously, and also with a single wallet (the connection appeared to be closed after sitting idle during recipe preparation). The symptom was `Transaction submission error` from `designateForDust`, `sendTokens`, etc., even though the transaction was fully formed.
+
+**Root cause:** The relay applies connection-level rate limiting or idle timeouts. The `1000 Normal Closure` code means the server chose to close the connection gracefully, not that a protocol error occurred. The Polkadot.js SDK logs the event but does not automatically retry the in-flight submission.
+
+**Fix (partial):** Added `withRetry` (3 attempts, 5s delay) around all `submitTransaction` calls in `wallet.ts`. The finalized transaction is already fully formed at that point, so retrying is safe. If the first attempt actually reached the node, a duplicate submission will be rejected with a different error (not `Transaction submission error`), so the retry will fail cleanly on the second attempt with a meaningful error rather than silently double-submitting.
+
+**Remaining need:** A global concurrency throttle for relay requests is needed for scenarios with many parallel wallets. As of this writing, the throttle has not been implemented; parallel scenarios should be tested with small wallet counts until the relay's effective concurrency limit is understood.

@@ -6,7 +6,14 @@
 // uses a nested step) are emitted as YAML-format comments so nothing is lost.
 // ---------------------------------------------------------------------------
 
-import type { Stmt, Scenario, ParallelStmt } from '../ast.js';
+import type { Stmt, Scenario, DeferStmt, ParallelStmt, ForStmt, ForRange } from '../ast.js';
+
+function forRangeToText(r: ForRange): string {
+  if (r.kind === 'list') return `list ${r.values.join(' ')}`;
+  if (r.lo === 0 && r.step === 1) return `range(${r.hi})`;
+  if (r.step === 1)               return `range(${r.lo}, ${r.hi})`;
+  return `range(${r.lo}, ${r.hi}, ${r.step})`;
+}
 
 function stmtToText(stmt: Stmt): string[] {
   switch (stmt.kind) {
@@ -131,10 +138,31 @@ function stmtToText(stmt: Stmt): string[] {
       return [`graphql "${q}"${name}`];
     }
 
+    case 'defer': {
+      const lines: string[] = ['defer'];
+      for (const step of (stmt as DeferStmt).steps) {
+        lines.push(...stmtToText(step).map(l => `  ${l}`));
+      }
+      lines.push('end');
+      return lines;
+    }
+
     case 'parallel': {
       const lines: string[] = ['parallel'];
       for (const step of (stmt as ParallelStmt).steps) {
         // Indent each branch for readability; parseTextStmt trims leading whitespace.
+        lines.push(...stmtToText(step).map(l => `  ${l}`));
+      }
+      lines.push('end');
+      return lines;
+    }
+
+    case 'for': {
+      const s = stmt as ForStmt;
+      const keyword = s.parallel ? 'for-parallel' : 'for';
+      const range   = forRangeToText(s.in);
+      const lines: string[] = [`${keyword} ${s.var} in ${range}`];
+      for (const step of s.steps) {
         lines.push(...stmtToText(step).map(l => `  ${l}`));
       }
       lines.push('end');
