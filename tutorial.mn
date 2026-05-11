@@ -1,0 +1,48 @@
+# Scenario: tutorial
+
+logging info
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+new-wallet demo
+wait synced demo
+inspect demo
+# Send 1000 NIGHT to the demo wallet's unshielded address to continue (preprod faucet: https://faucet.preprod.midnight.network/)
+wait night demo gte 1000
+designate demo as des1
+wait confirmed des1
+wait dust demo gte 2
+deploy ./contracts/managed/fungible-token from demo witnesses ./contracts/witness-provider/fungible-token.js as ft
+mint 100 from demo at ft managed ./contracts/managed/fungible-token token ft_shielded as mint_s
+wait confirmed mint_s
+mint 100 from demo at ft managed ./contracts/managed/fungible-token unshielded as mint_u
+wait confirmed mint_u
+wait synced demo
+inspect demo
+send 75 ft_shielded from demo to mn_addr_preprod19k24rlysy4cj50fkavu9glyqfnsl92fvrgvhsu8lfd2v8s09gzrshfrvfq as send_ft
+wait confirmed send_ft
+send 750 NIGHT from demo to mn_addr_preprod19k24rlysy4cj50fkavu9glyqfnsl92fvrgvhsu8lfd2v8s09gzrshfrvfq as send_night
+wait confirmed send_night
+send 75 ft_shielded from demo to mn_shield-addr_preprod1r3gd5fg26d42c0x6hkpt6vgwyc0jqx04zsv5gayhq070yej0su4vyxceq3yqg8x7f9tqrv4uqmr8gtvd6702egzu0u9dx8tp4lhu2mgx6099e shielded as send_s
+wait confirmed send_s
+wait synced demo
+tx-info send_ft
+tx-info send_night
+tx-info send_s
+inspect demo
+contract ft managed ./contracts/managed/fungible-token
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic cache ~/.cache/mn-tx/alice/sync-state
+wallet bob hotel west kitten uphold west only trend very direct clown evoke scare beauty guess festival mandate rose valid toy west unaware filter moment jungle cache ~/.cache/mn-tx/bob/sync-state
+parallel
+  wait synced alice
+  wait synced bob
+end
+inspect alice
+sweep from demo to bob as final_sweep
+wait confirmed final_sweep
+destroy-wallet demo to bob
+for w in list demo alice bob
+  wait synced {w}
+  inspect {w}
+end

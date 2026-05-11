@@ -1,0 +1,14 @@
+# Scenario: wait-dust
+
+logging info
+logging file /work/examples/wait-dust.jsonl debug
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+# wallet "alice": cache_paths not representable in text syntax
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic
+designate alice
+sleep 30
+wait dust alice gte 0.001
+inspect alice

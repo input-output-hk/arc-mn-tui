@@ -1,0 +1,9 @@
+# Scenario: tx-info
+
+logging info
+logging file /work/examples/tx-info.jsonl debug
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+tx-info 00e42cebd59805aa4ff0b2ad4d961aaf228ccdd16cb4e82c922218caf855544312

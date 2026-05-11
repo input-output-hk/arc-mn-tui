@@ -200,7 +200,14 @@ function parseStep(raw: Raw, index: number, baseDir: string): Stmt[] {
         const condition: WaitCondition = { type: 'dust-gte', wallet: d.wallet, amount: String(d.gte) };
         return [{ kind: 'wait', condition }];
       }
-      throw new Error(`${loc}.wait: unknown condition. Supported: { synced: <wallet-name> }, { confirmed: <tx-name> }, { dust: { wallet, gte: <amount> } }`);
+      if (body.night != null) {
+        const n = body.night;
+        if (typeof n?.wallet !== 'string') throw new Error(`${loc}.wait.night: "wallet" must be a string`);
+        if (n?.gte == null) throw new Error(`${loc}.wait.night: "gte" is required`);
+        const condition: WaitCondition = { type: 'night-gte', wallet: n.wallet, amount: String(n.gte) };
+        return [{ kind: 'wait', condition }];
+      }
+      throw new Error(`${loc}.wait: unknown condition. Supported: { synced: <wallet-name> }, { confirmed: <tx-name> }, { dust: { wallet, gte: <amount> } }, { night: { wallet, gte: <amount> } }`);
     }
 
     case 'sleep': {

@@ -18,6 +18,7 @@ Commands:
   wait synced <wallet>                                   Sync wallet to chain tip (or refresh if already synced)
   wait confirmed <tx-name>                               Wait for a submitted transaction to be confirmed
   wait dust <wallet> gte <amount>                        Poll until wallet DUST balance >= amount (15 implied decimal places)
+  wait night <wallet> gte <amount>                       Poll until wallet shielded+unshielded NIGHT balance >= amount (6 decimal places)
   sleep <seconds>                                        Pause execution for the given number of seconds
   chain-tip                                              Query the current block height from the indexer
   new-wallet <name>                                      Generate a random wallet and print its seed phrase
@@ -58,7 +59,7 @@ Commands:
   config proof <url>                                     Override proof server URL
   logging <level>                                        Set console log level (trace|debug|info|warn|error)
   logging file <path> [<level>]                          Write logs to a JSONL file
-  wallet <name> <mnemonic words...>                      Load a wallet from a 24-word mnemonic
+  wallet <name> <mnemonic words...> [cache <dir>]        Load a wallet from a 24-word mnemonic; optionally persist sync state to <dir>
   help                                                   Show this message
   exit / quit / Ctrl-D                                   Exit
 `.trim();
@@ -147,6 +148,7 @@ export async function startRepl(): Promise<void> {
   });
 
   logger.info('Midnight TX REPL — type "help" for commands');
+  process.stdout.write('\n');
   rl.prompt();
 
   return new Promise((resolve) => {
@@ -173,11 +175,14 @@ export async function startRepl(): Promise<void> {
 
           if (captured.steps.length === 0) {
             process.stderr.write('parse error: block is empty\n');
+            process.stdout.write('\n');
             rl.prompt();
             return;
           }
 
+          process.stdout.write('\n');
           rl.pause();
+          rl.setPrompt('');
           try {
             let stmt: Stmt;
             if (captured.kind === 'parallel') {
@@ -193,7 +198,9 @@ export async function startRepl(): Promise<void> {
             const stack = e instanceof Error ? e.stack   : undefined;
             logger.error(msg, stack ? { stack } : undefined);
           }
+          rl.setPrompt('mn> ');
           rl.resume();
+          process.stdout.write('\n');
           rl.prompt();
           return;
         }
@@ -229,6 +236,7 @@ export async function startRepl(): Promise<void> {
       if (line === 'parallel') {
         block = { kind: 'parallel', steps: [] };
         rl.setPrompt(blockPrompt(block));
+        process.stdout.write('\n');
         rl.prompt();
         return;
       }
@@ -236,6 +244,7 @@ export async function startRepl(): Promise<void> {
       if (line === 'defer') {
         block = { kind: 'defer', steps: [] };
         rl.setPrompt(blockPrompt(block));
+        process.stdout.write('\n');
         rl.prompt();
         return;
       }
@@ -248,12 +257,14 @@ export async function startRepl(): Promise<void> {
         } catch (e) {
           process.stderr.write(`parse error: ${e instanceof ParseError ? e.message : String(e)}\n`);
         }
+        process.stdout.write('\n');
         rl.prompt();
         return;
       }
 
       if (line === 'end') {
         process.stderr.write('parse error: "end" without a preceding "parallel", "for", or "defer"\n');
+        process.stdout.write('\n');
         rl.prompt();
         return;
       }
@@ -262,16 +273,21 @@ export async function startRepl(): Promise<void> {
       // Normal mode — single-line commands
       // -----------------------------------------------------------------------
       if (line === 'help' || line === '?') {
+        process.stdout.write('\n');
         process.stdout.write(HELP + '\n');
+        process.stdout.write('\n');
         rl.prompt();
         return;
       }
 
-      if (line === '' || line.startsWith('#')) { rl.prompt(); return; }
+      if (line === '' || line.startsWith('#')) { process.stdout.write('\n'); rl.prompt(); return; }
 
-      // Pause readline so that logger output isn't interleaved with the prompt
-      // while an async statement is running.
+      // Pause readline and blank the prompt so that logger output is not
+      // interleaved with "mn> " while a long-running async statement is active.
+      // The prompt is restored and re-displayed only after the statement finishes.
+      process.stdout.write('\n');
       rl.pause();
+      rl.setPrompt('');
       try {
         const importMatch = line.match(/^import\s+(\S+)$/);
         if (importMatch) {
@@ -291,7 +307,9 @@ export async function startRepl(): Promise<void> {
           logger.error(msg, stack ? { stack } : undefined);
         }
       }
+      rl.setPrompt('mn> ');
       rl.resume();
+      process.stdout.write('\n');
       rl.prompt();
     });
 

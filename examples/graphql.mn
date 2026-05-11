@@ -1,0 +1,9 @@
+# Scenario: graphql
+
+logging info
+logging file /work/examples/graphql.jsonl debug
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+graphql "{ block { height } }" as tip

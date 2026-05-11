@@ -26,8 +26,8 @@
      • expect-fail    — no text syntax; YAML only.
      • graphql        — variables not supported; use YAML for queries
                         with variables.
-     • wallet         — cache_paths not supported; use YAML for wallets
-                        with explicit cache directories.
+     • wallet         — supports optional "cache <dir>" suffix to persist
+                        sync state; YAML additionally supports levelDb path.
    ============================================================ *)
 
 
@@ -142,7 +142,8 @@ inspect_stmt  = 'inspect' NAME ;
 wait_stmt     = 'wait' wait_cond ;
 wait_cond     =   'synced'    NAME
                |  'confirmed' NAME
-               |  'dust'      NAME 'gte' AMOUNT ;
+               |  'dust'      NAME 'gte' AMOUNT
+               |  'night'     NAME 'gte' AMOUNT ;
 
 sleep_stmt    = 'sleep' NUMBER ;
 
@@ -150,10 +151,11 @@ sleep_stmt    = 'sleep' NUMBER ;
 
 new_wallet_stmt     = 'new-wallet' NAME ;
 
-wallet_stmt         = 'wallet' NAME WORD { WORD } ;
-                      (* NAME = wallet identifier, WORD… = 24-word BIP39
-                         mnemonic (space-separated).  PGP-armored
-                         ciphertext is also accepted as a single WORD. *)
+wallet_stmt         = 'wallet' NAME WORD { WORD } [ 'cache' PATH ] ;
+                      (* NAME = wallet identifier, WORD… = BIP39 mnemonic
+                         (space-separated; PGP-armored ciphertext also accepted
+                         as a single WORD).  Optional "cache <dir>" persists
+                         sync state to PATH between sessions. *)
 
 sweep_stmt          = 'sweep' 'from' NAME 'to' DEST [ 'as' NAME ] ;
 

@@ -1,0 +1,27 @@
+# Scenario: sweep-tokens
+
+logging info
+logging file /work/examples/sweep.jsonl debug
+# wallet "alice": cache_paths not representable in text syntax
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic
+# wallet "bob": cache_paths not representable in text syntax
+wallet bob hotel west kitten uphold west only trend very direct clown evoke scare beauty guess festival mandate rose valid toy west unaware filter moment jungle
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+wait synced bob
+send 1 NIGHT from bob to alice as seed
+wait confirmed seed
+wait synced alice
+inspect alice
+sweep from alice to bob as sweep1
+wait confirmed sweep1
+wait synced alice
+inspect alice
+wait synced bob
+send 1000 NIGHT from bob to alice as restore
+wait confirmed restore
+wait synced alice
+inspect alice
+inspect bob

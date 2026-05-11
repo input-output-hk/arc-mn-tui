@@ -417,3 +417,42 @@ The dust sub-wallet is omitted from pre-seeding entirely: its serialised state m
 **Fix (partial):** Added `withRetry` (3 attempts, 5s delay) around all `submitTransaction` calls in `wallet.ts`. The finalized transaction is already fully formed at that point, so retrying is safe. If the first attempt actually reached the node, a duplicate submission will be rejected with a different error (not `Transaction submission error`), so the retry will fail cleanly on the second attempt with a meaningful error rather than silently double-submitting.
 
 **Remaining need:** A global concurrency throttle for relay requests is needed for scenarios with many parallel wallets. As of this writing, the throttle has not been implemented; parallel scenarios should be tested with small wallet counts until the relay's effective concurrency limit is understood.
+
+---
+
+## 28. 2026-05-09: `mintUnshieldedTokens` returned the wrong token type — send with bound name failed
+
+**Problem:** `send 75 ft_unshielded from demo to alice` failed even though the wallet demonstrably held the tokens. Using the literal hex token ID worked.
+
+**Root cause (two layers):**
+
+*Layer 1 (previous fix, now superseded):* The function was computing `tokenType = cleanAddr.substring(0, 64)` on the theory that the unshielded token type equals the raw contract address bytes. For a 32-byte contract address that is the entire address string — so the token type was bound to `9e5c7abd...` (the contract address).
+
+*Layer 2 (actual root cause):* The correct token type is NOT the raw contract address bytes. The Zswap layer applies `rawTokenType(domainSeparator, contractAddress)` to compute the canonical token type ID. This function is exported by `@midnight-ntwrk/ledger-v8`. Passing `tokenIdBytes` (the 32-byte domain separator) and `cleanAddr` to `rawTokenType` returns `32097bd3...`, which is what the wallet balance ledger actually uses as the key — for both shielded and unshielded coins of the same contract.
+
+Because `9e5c7abd...` ≠ `32097bd3...`, any send using a token name bound at unshielded-mint time would try to transfer a token type the wallet had no coins for, and the SDK would reject it with insufficient funds.
+
+**Why using the literal hex worked:** The literal `32097bd3...` was read directly from the `inspect` output, which reflects the actual balance ledger keys — so it matched.
+
+**Fix:** Replace the hardcoded computation in `mintUnshieldedTokens` with:
+```typescript
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const tokenType = (ledger as any).rawTokenType(tokenIdBytes, cleanAddr) as string;
+```
+This is the same transformation the Zswap layer performs internally and produces `32097bd3...` — identical to `result.private.newCoins[0].type` in the shielded case.
+
+**Rule:** Never compute a Zswap token type by concatenating or truncating contract address bytes. Always use `ledger.rawTokenType(domainSeparator, contractAddress)` where `domainSeparator` is the `token_id_bytes` passed to the circuit.
+
+---
+
+## 29. 2026-05-08: Shielded and unshielded variants of the same fungible token share the same token type ID
+
+**Context:** After the fix in lesson 28, both `ft_shielded` and `ft_unshielded` are bound to the same 64-char hex string (the first 32 bytes of the contract address). A user asked whether this causes ambiguity when sending by literal hex in the REPL.
+
+**Finding:** No problem in practice. The pool (shielded vs unshielded) is always specified separately:
+- In YAML: the key structure distinguishes pools — `shielded: { ft_shielded: 75 }` vs `unshielded: { ft_unshielded: 75 }`.
+- In the REPL: the `shielded` keyword is explicit — `send 75 ft_shielded from demo to alice shielded` vs the default unshielded path.
+
+If a user passes a literal hex token ID (bypassing the name registry), the REPL cannot infer the pool from the ID alone — but that is already the case for NIGHT (token ID = 64 zero chars) and is not a new problem.
+
+**Rule:** Token names in `ctx.addToken` are UI convenience labels, not carriers of pool information. Pool is always specified at send/inspect time, never inferred from the token ID.

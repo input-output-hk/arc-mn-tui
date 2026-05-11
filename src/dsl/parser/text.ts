@@ -56,7 +56,10 @@ export function parseTextStmt(line: string): Stmt | null {
       // wait dust <wallet> gte <amount>
       if (rest.length === 4 && rest[0] === 'dust' && rest[2] === 'gte')
         return { kind: 'wait', condition: { type: 'dust-gte', wallet: rest[1], amount: rest[3] } };
-      throw new ParseError(`Usage: wait synced <wallet>  |  wait confirmed <tx-name>  |  wait dust <wallet> gte <amount>`);
+      // wait night <wallet> gte <amount>
+      if (rest.length === 4 && rest[0] === 'night' && rest[2] === 'gte')
+        return { kind: 'wait', condition: { type: 'night-gte', wallet: rest[1], amount: rest[3] } };
+      throw new ParseError(`Usage: wait synced <wallet>  |  wait confirmed <tx-name>  |  wait dust <wallet> gte <amount>  |  wait night <wallet> gte <amount>`);
     }
 
     case 'config': {
@@ -99,11 +102,23 @@ export function parseTextStmt(line: string): Stmt | null {
     }
 
     case 'wallet': {
-      // wallet <name> <word1> <word2> ... <word24>
+      // wallet <name> <word1> <word2> ... [cache <dir>]
       if (rest.length < 2)
-        throw new ParseError(`Usage: wallet <name> <mnemonic words...>`);
-      const [name, ...mnemonicWords] = rest;
-      return { kind: 'wallet', name, mnemonic: mnemonicWords.join(' ') };
+        throw new ParseError(`Usage: wallet <name> <mnemonic words...> [cache <dir>]`);
+      const [name, ...remaining] = rest;
+
+      // Optional "cache <dir>" suffix — "cache" is not a BIP39 word so it is
+      // unambiguous as a keyword at the second-to-last position.
+      let cachePath: string | undefined;
+      let mnemonicWords = remaining;
+      if (remaining.length >= 3 && remaining[remaining.length - 2] === 'cache') {
+        cachePath = remaining[remaining.length - 1];
+        mnemonicWords = remaining.slice(0, remaining.length - 2);
+      }
+
+      const stmt: import('../ast.js').WalletStmt = { kind: 'wallet', name, mnemonic: mnemonicWords.join(' ') };
+      if (cachePath) stmt.cachePaths = { syncState: cachePath };
+      return stmt;
     }
 
     case 'send': {

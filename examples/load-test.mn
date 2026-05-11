@@ -1,0 +1,37 @@
+# Scenario: load-test
+
+logging info
+logging file /work/examples/load-test.jsonl debug
+# wallet "alice": cache_paths not representable in text syntax
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic
+# wallet "bob": cache_paths not representable in text syntax
+wallet bob hotel west kitten uphold west only trend very direct clown evoke scare beauty guess festival mandate rose valid toy west unaware filter moment jungle
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+for i in range(3)
+  new-wallet worker{i}
+  wait synced alice
+  send 50 NIGHT from alice to worker{i} as fund{i}
+  wait confirmed fund{i}
+  # worker{i} funded
+end
+defer
+  for-parallel i in range(3)
+    sweep from worker{i} to alice as sweep_worker{i}
+  end
+end
+for-parallel i in range(3)
+  designate worker{i}
+  wait dust worker{i} gte 0.05
+  inspect worker{i}
+end
+for-parallel i in range(3)
+  send 5 NIGHT from worker{i} to bob as worker{i}_to_bob
+  wait confirmed worker{i}_to_bob
+end
+wait synced alice
+wait synced bob
+inspect alice
+inspect bob

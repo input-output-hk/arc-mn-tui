@@ -1,0 +1,14 @@
+# Scenario: deploy-fungible-token
+
+logging info
+logging file /work/examples/deploy.jsonl debug
+# wallet "alice": cache_paths not representable in text syntax
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+wait synced alice
+inspect alice
+deploy ./contracts/managed/fungible-token from alice witnesses ./contracts/witness-provider/fungible-token.js as ft
+contract ft managed ./contracts/managed/fungible-token

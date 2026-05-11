@@ -460,6 +460,29 @@
                   }
                 }
               }
+            },
+            {
+              "type": "object",
+              "required": ["night"],
+              "additionalProperties": false,
+              "properties": {
+                "night": {
+                  "type": "object",
+                  "required": ["wallet", "gte"],
+                  "additionalProperties": false,
+                  "description": "Poll until the wallet's combined shielded+unshielded NIGHT balance reaches or exceeds the threshold.",
+                  "properties": {
+                    "wallet": {
+                      "type": "string",
+                      "description": "Name of the wallet to monitor."
+                    },
+                    "gte": {
+                      "type": ["string", "number"],
+                      "description": "Minimum NIGHT amount (6 implied decimal places, e.g. \"1000\" = 1000 NIGHT)."
+                    }
+                  }
+                }
+              }
             }
           ]
         }

@@ -95,9 +95,10 @@ export interface ContractStmt {
 }
 
 export type WaitCondition =
-  | { type: 'synced';    wallet: string }
-  | { type: 'confirmed'; tx:     string }
-  | { type: 'dust-gte';  wallet: string; amount: string }
+  | { type: 'synced';     wallet: string }
+  | { type: 'confirmed';  tx:     string }
+  | { type: 'dust-gte';   wallet: string; amount: string }
+  | { type: 'night-gte';  wallet: string; amount: string }
 
 export interface WaitStmt {
   kind:      'wait';

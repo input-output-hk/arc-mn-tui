@@ -1,0 +1,10 @@
+# Scenario: query-contract-state
+
+logging info
+logging file /work/examples/contract.jsonl debug
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+contract 51e6eaf7c98c1f88df0309449f3091e2c1cc4216273c296006487153bcedda0a managed ./contracts/managed/fungible-token
+contract 51e6eaf7c98c1f88df0309449f3091e2c1cc4216273c296006487153bcedda0a

@@ -37,13 +37,10 @@ function stmtToText(stmt: Stmt): string[] {
     }
 
     case 'wallet': {
-      // cache_paths are not representable in text syntax — emit a note.
-      const lines: string[] = [];
-      if (stmt.cachePaths?.syncState || stmt.cachePaths?.levelDb) {
-        lines.push(`# wallet "${stmt.name}": cache_paths not representable in text syntax`);
-      }
-      lines.push(`wallet ${stmt.name} ${stmt.mnemonic}`);
-      return lines;
+      // syncState is representable via "cache <dir>".
+      // levelDb path is YAML-only (not expressible in text syntax; the REPL uses a default).
+      const cache = stmt.cachePaths?.syncState ? ` cache ${stmt.cachePaths.syncState}` : '';
+      return [`wallet ${stmt.name} ${stmt.mnemonic}${cache}`];
     }
 
     case 'comment':
@@ -102,6 +99,7 @@ function stmtToText(stmt: Stmt): string[] {
       if (stmt.condition.type === 'synced')    return [`wait synced ${stmt.condition.wallet}`];
       if (stmt.condition.type === 'confirmed') return [`wait confirmed ${stmt.condition.tx}`];
       if (stmt.condition.type === 'dust-gte')  return [`wait dust ${stmt.condition.wallet} gte ${stmt.condition.amount}`];
+      if (stmt.condition.type === 'night-gte') return [`wait night ${stmt.condition.wallet} gte ${stmt.condition.amount}`];
       return [];
 
     case 'sleep':
@@ -120,6 +118,11 @@ function stmtToText(stmt: Stmt): string[] {
 
     case 'tx-info':
       return [`tx-info ${stmt.tx}`];
+
+    case 'destroy-wallet': {
+      const name = stmt.name ? ` as ${stmt.name}` : '';
+      return [`destroy-wallet ${stmt.wallet} to ${stmt.to}${name}`];
+    }
 
     case 'inspect-contract':
       return [`inspect-contract ${stmt.managed}`];

@@ -1,0 +1,22 @@
+# Scenario: dedesignate-and-redesignate
+
+logging info
+logging file /work/examples/designate.jsonl debug
+# wallet "alice": cache_paths not representable in text syntax
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+wait synced alice
+inspect alice
+# deregistering NIGHT UTXOs from DUST accumulation
+dedesignate alice as dedes1
+wait confirmed dedes1
+wait synced alice
+inspect alice
+# re-registering NIGHT UTXOs for DUST accumulation
+designate alice as des1
+wait confirmed des1
+wait synced alice
+inspect alice
