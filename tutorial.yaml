@@ -1,0 +1,231 @@
+scenario:
+  name: tutorial
+
+  steps:
+
+    # -------------------------------------------------------------------------
+    # 1. Network and logging
+    # -------------------------------------------------------------------------
+    - logging:
+        consoleLevel: info
+
+    - import: ./examples/networks/preprod.yaml
+
+    # -------------------------------------------------------------------------
+    # 2. Create a new wallet and show its addresses
+    #    The seed phrase is printed to the log — save it if you want to reuse
+    #    this wallet later.
+    # -------------------------------------------------------------------------
+    - new-wallet:
+        name: demo
+
+    # -------------------------------------------------------------------------
+    # 3. Sync the new wallet
+    #    Pre-seeds the sync-state cache at the current block height so the
+    #    initial sync is fast (no need to replay from genesis).
+    # -------------------------------------------------------------------------
+    - wait:
+        synced: demo
+
+    - inspect:
+        wallet: demo
+
+    # -------------------------------------------------------------------------
+    # 4. Wait for the faucet to deliver 1000 NIGHT
+    #    Send 1000 NIGHT to the unshielded address printed above, then this
+    #    step will unblock automatically.
+    # -------------------------------------------------------------------------
+    - comment: "Send 1000 NIGHT to the demo wallet's unshielded address to continue (preprod faucet: https://faucet.preprod.midnight.network/)"
+
+    - wait:
+        night:
+          wallet: demo
+          gte: 1000
+
+    # -------------------------------------------------------------------------
+    # 5. Designate NIGHT UTXOs to start generating DUST
+    # -------------------------------------------------------------------------
+    - designate:
+        wallet: demo
+        name: des1
+
+    - wait:
+        confirmed: des1
+
+    # -------------------------------------------------------------------------
+    # 6. Wait until the wallet has accumulated at least 2 DUST
+    # -------------------------------------------------------------------------
+    - wait:
+        dust:
+          wallet: demo
+          gte: 2
+
+    # -------------------------------------------------------------------------
+    # Deploy the fungible-token contract (needed before minting)
+    # -------------------------------------------------------------------------
+    - deploy:
+        wallet: demo
+        managed: ./contracts/managed/fungible-token
+        witnesses: ./contracts/witness-provider/fungible-token.js
+        name: ft
+
+    # -------------------------------------------------------------------------
+    # 7. Mint 100 new shielded tokens
+    # -------------------------------------------------------------------------
+    - mint:
+        wallet: demo
+        contract: ft
+        managed: ./contracts/managed/fungible-token
+        amount: 100
+        pool: shielded
+        token-name: ft_shielded
+        name: mint_s
+
+    - wait:
+        confirmed: mint_s
+
+    # -------------------------------------------------------------------------
+    # 8. Mint 100 new unshielded tokens
+    # -------------------------------------------------------------------------
+    - mint:
+        wallet: demo
+        contract: ft
+        managed: ./contracts/managed/fungible-token
+        amount: 100
+        pool: unshielded
+        name: mint_u
+        # ft_shielded and ft_unshielded share the same on-chain token type;
+        # no separate name binding needed here.
+
+    - wait:
+        confirmed: mint_u
+
+    # -------------------------------------------------------------------------
+    # 9–10. Sync and inspect — confirm both token types are present
+    # -------------------------------------------------------------------------
+    - wait:
+        synced: demo
+
+    - inspect:
+        wallet: demo
+
+    # -------------------------------------------------------------------------
+    # 11. Send tokens to alice
+    #     Unshielded: 75 ft_unshielded tokens to alice's unshielded address
+    #     Unshielded: 750 NIGHT to alice's unshielded address
+    #     Shielded:   75 ft_shielded tokens to alice's shielded address
+    # -------------------------------------------------------------------------
+    - send:
+        from: demo
+        to: mn_addr_preprod19k24rlysy4cj50fkavu9glyqfnsl92fvrgvhsu8lfd2v8s09gzrshfrvfq
+        unshielded:
+          ft_shielded: 75    # ft_shielded and unshielded tokens share the same token type
+        name: send_ft
+
+    - wait:
+        confirmed: send_ft
+
+    - send:
+        from: demo
+        to: mn_addr_preprod19k24rlysy4cj50fkavu9glyqfnsl92fvrgvhsu8lfd2v8s09gzrshfrvfq
+        unshielded:
+          NIGHT: 750
+        name: send_night
+
+    - wait:
+        confirmed: send_night
+
+    - send:
+        from: demo
+        to: mn_shield-addr_preprod1r3gd5fg26d42c0x6hkpt6vgwyc0jqx04zsv5gayhq070yej0su4vyxceq3yqg8x7f9tqrv4uqmr8gtvd6702egzu0u9dx8tp4lhu2mgx6099e
+        shielded:
+          ft_shielded: 75
+        name: send_s
+
+    - wait:
+        confirmed: send_s
+
+    # -------------------------------------------------------------------------
+    # 12. Sync after sending
+    # -------------------------------------------------------------------------
+    - wait:
+        synced: demo
+
+    # -------------------------------------------------------------------------
+    # 13. Show transaction details
+    # -------------------------------------------------------------------------
+    - tx-info:
+        tx: send_ft
+
+    - tx-info:
+        tx: send_night
+
+    - tx-info:
+        tx: send_s
+
+    # -------------------------------------------------------------------------
+    # 14. Inspect demo — remaining balances after sends
+    # -------------------------------------------------------------------------
+    - inspect:
+        wallet: demo
+
+    # -------------------------------------------------------------------------
+    # 15. Show the fungible-token contract state
+    # -------------------------------------------------------------------------
+    - contract:
+        address: ft
+        managed: ./contracts/managed/fungible-token
+
+    # -------------------------------------------------------------------------
+    # 16–17. Import alice and bob
+    # -------------------------------------------------------------------------
+    - import: ./examples/secrets/alice.yaml
+
+    - import: ./examples/secrets/bob.yaml
+
+    # -------------------------------------------------------------------------
+    # 18. Sync alice and bob in parallel
+    # -------------------------------------------------------------------------
+    - parallel:
+        - wait:
+            synced: alice
+        - wait:
+            synced: bob
+
+    # -------------------------------------------------------------------------
+    # 19. Inspect alice — confirm the tokens were received
+    # -------------------------------------------------------------------------
+    - inspect:
+        wallet: alice
+
+    # -------------------------------------------------------------------------
+    # 20. Sweep all remaining funds from demo to bob
+    # -------------------------------------------------------------------------
+    - sweep:
+        from: demo
+        to: bob
+        name: final_sweep
+
+    - wait:
+        confirmed: final_sweep
+
+    # -------------------------------------------------------------------------
+    # 21. Destroy the demo wallet: confirm zero balance, delete cache
+    # -------------------------------------------------------------------------
+    - destroy-wallet:
+        wallet: demo
+        to: bob
+
+    # -------------------------------------------------------------------------
+    # 22. Final sync and inspect — demo, alice, and bob in sequence
+    # -------------------------------------------------------------------------
+    - for:
+        var: w
+        in:
+          list: [demo, alice, bob]
+        parallel: false
+        steps:
+          - wait:
+              synced: "{w}"
+          - inspect:
+              wallet: "{w}"

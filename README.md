@@ -1,11 +1,48 @@
 # Midnight TUI & Transaction DSL
 
+> [!IMPORTANT]
+> This software is feature-complete and no new features are planned. It is casually maintained: bug fixes and dependency upgrades will occur informally as resources permit.
+
+> [!CAUTION]
+> This application has not been security-audited. It holds private wallet keys (derived from BIP39 mnemonics) in process memory for the duration of a session. Mnemonics in scenario files and the TUI wallet store can be GPG-encrypted (symmetric passphrase, OpenPGP armored), which is the preferred approach; plain-text mnemonics in local files are also supported but discouraged. Use on mainnet at your own risk.
+
 Two complementary tools for working with the Midnight blockchain:
 
 - **TUI** — a full-screen terminal wallet manager. Manage wallets, monitor balances, send tokens, deploy contracts, and register for DUST generation — all interactively.
 - **Transaction DSL** — a YAML scenario language and interactive REPL for scripting and automating Midnight transactions. Primary use case: on-chain testing of Compact smart contracts. Secondary: testnet load testing via batch transaction submission.
 
 Both tools share the same wallet core (`src/core/`) and sync-state cache, so a wallet synced in one is immediately usable in the other.
+
+### Capabilities
+
+| Capability                                            | TUI | DSL / REPL |
+| ----------------------------------------------------- |:---:|:----------:|
+| Create and import wallets (BIP39)                     | ✓   | ✓          |
+| Sync wallet state to chain tip                        | ✓   | ✓          |
+| View NIGHT, DUST, and custom token balances           | ✓   | ✓          |
+| Send NIGHT and tokens (shielded and unshielded)       | ✓   | ✓          |
+| Sweep all funds from a wallet                         |     | ✓          |
+| Register / deregister UTXOs for DUST generation       | ✓   | ✓          |
+| Cross-designate DUST accrual to another wallet        |     | ✓          |
+| Deploy compiled Compact contracts                     | ✓   | ✓          |
+| Mint fungible tokens (shielded and unshielded)        | ✓   | ✓          |
+| Query contract public ledger state                    | ✓   | ✓          |
+| Execute arbitrary GraphQL against the indexer         |     | ✓          |
+| Scripted scenarios with loops, parallelism, and defer |     | ✓          |
+| Wait conditions (sync, confirmation, DUST, NIGHT)     |     | ✓          |
+| Negative testing (`expect-fail`)                      |     | ✓          |
+| Live log viewer                                       | ✓   |            |
+| Encrypted mnemonic storage (OpenPGP)                  | ✓   |            |
+
+### Interfaces
+
+| Interface                        | Description                                                                                                                              |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **TUI**                          | Full-screen terminal UI (Ink/React). Launch with `nix run .` or `npm run start`.                                                         |
+| **DSL scenario files** (`.yaml`) | YAML files run non-interactively: `npm run dsl -- scenario.yaml`.                                                                        |
+| **REPL**                         | Interactive line-oriented shell: `npm run dsl`. Accepts the same commands as scenario files, plus `parallel`, `for`, and `defer` blocks. |
+| **Piped REPL scripts** (`.mn`)   | Line-oriented text scripts piped into the REPL: `npm run dsl < script.mn`. Generate from YAML with `--to-repl`.                          |
+| **Nix flake**                    | `nix run github:input-output-hk/arc-mn-tui` (TUI) and `nix run github:input-output-hk/arc-mn-tui#dsl` (DSL).                             |
 
 ---
 
@@ -33,12 +70,15 @@ nix run .#dsl
 npm install --ignore-scripts
 
 # Start the interactive TUI
+npm run start
 node node_modules/tsx/dist/cli.mjs src/index.tsx
 
 # Run a DSL scenario file
+npm run dsl -- examples/wallet-addresses.yaml
 node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts examples/wallet-addresses.yaml
 
 # Start the DSL interactive REPL
+npm run dsl
 node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts
 
 # Convert a YAML scenario to equivalent REPL commands
@@ -53,25 +93,25 @@ node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts --to-repl examples/wallet-bala
 
 Press **M-m** (Alt+m) to activate the menu, then a digit to switch screens:
 
-| Key | Screen | Description |
-|---|---|---|
-| `0` | Network | Configure network endpoints and view chain status |
+| Key | Screen    | Description                                                            |
+| --- | --------- | ---------------------------------------------------------------------- |
+| `0` | Network   | Configure network endpoints and view chain status                      |
 | `1` | Dashboard | Active wallet balances (NIGHT, DUST, tokens) and DUST generation stats |
-| `2` | Send | Send NIGHT or custom tokens (shielded or unshielded) |
-| `3` | Contract | Query a deployed contract's public ledger state |
-| `4` | Deploy | Deploy a compiled Compact contract |
-| `5` | Mint | Mint fungible tokens into the shielded or unshielded pool |
-| `6` | Designate | Register/deregister NIGHT UTXOs for DUST generation |
-| `7` | Keys | Manage wallets: create, import, unlock, delete, clear sync cache |
-| `8` | Logs | Live log viewer |
+| `2` | Send      | Send NIGHT or custom tokens (shielded or unshielded)                   |
+| `3` | Contract  | Query a deployed contract's public ledger state                        |
+| `4` | Deploy    | Deploy a compiled Compact contract                                     |
+| `5` | Mint      | Mint fungible tokens into the shielded or unshielded pool              |
+| `6` | Designate | Register/deregister NIGHT UTXOs for DUST generation                    |
+| `7` | Keys      | Manage wallets: create, import, unlock, delete, clear sync cache       |
+| `8` | Logs      | Live log viewer                                                        |
 
 Global shortcuts (active on any screen):
 
-| Shortcut | Action |
-|---|---|
-| M-m | Open/close navigation menu |
-| M-p | Pause / resume wallet sync |
-| M-q | Quit |
+| Shortcut | Action                     |
+| -------- | -------------------------- |
+| M-m      | Open/close navigation menu |
+| M-p      | Pause / resume wallet sync |
+| M-q      | Quit                       |
 
 ### Wallet management
 
@@ -92,28 +132,29 @@ Wallet state is cached at `~/.cache/mn-tx/<wallet-name>/sync-state/` (three file
 
 ## Transaction DSL
 
-### Examples
+For a guided end-to-end walkthrough of the DSL, see **[tutorial.md](tutorial.md)**.
 
-| Example | Description |
-|---|---|
-| [`wallet-addresses.yaml`](examples/wallet-addresses.yaml) | Derive wallet addresses from a mnemonic — no network needed |
-| [`wallet-balances.yaml`](examples/wallet-balances.yaml) | Sync a wallet and print its NIGHT/DUST/token balances |
-| [`new-wallet.yaml`](examples/new-wallet.yaml) | Generate a fresh random wallet and print its seed phrase |
-| [`chain-tip.yaml`](examples/chain-tip.yaml) | Query the current block height from the indexer |
-| [`send-tokens.yaml`](examples/send-tokens.yaml) | Send NIGHT tokens between wallets (unshielded) |
-| [`sweep.yaml`](examples/sweep.yaml) | Sweep all tokens from one wallet to another |
-| [`tx-info.yaml`](examples/tx-info.yaml) | Display interpretable fields for a submitted transaction |
-| [`designate.yaml`](examples/designate.yaml) | Register NIGHT UTXOs for DUST generation, then deregister |
-| [`wait-dust.yaml`](examples/wait-dust.yaml) | Poll until a wallet accumulates a DUST threshold |
-| [`deploy.yaml`](examples/deploy.yaml) | Deploy a compiled Compact contract |
-| [`mint.yaml`](examples/mint.yaml) | Mint fungible tokens (shielded and unshielded) |
-| [`contract.yaml`](examples/contract.yaml) | Query a contract's public ledger state |
-| [`inspect-contract.yaml`](examples/inspect-contract.yaml) | Show entry points and ZK keys for a compiled contract |
-| [`graphql.yaml`](examples/graphql.yaml) | Execute arbitrary GraphQL queries against the indexer |
-| [`expect-fail.yaml`](examples/expect-fail.yaml) | Negative testing — assert that a step fails as expected |
-| [`parallel.yaml`](examples/parallel.yaml) | Submit two transactions concurrently (alice and bob send NIGHT to each other) |
-| [`parallel-for.yaml`](examples/parallel-for.yaml) | Parallel `for` over a list — alice and bob each send NIGHT to carol; `defer:` sweeps carol's funds back to alice at exit |
-| [`load-test.yaml`](examples/load-test.yaml) | Sequential `for` funds 3 wallets from alice; parallel `for` submits transactions from each |
+### YAML schema and REPL grammar
+
+**YAML schema** — `schema/dsl.json` is a JSON Schema (draft-07) that covers every statement type in the YAML scenario format. It is wired to `examples/*.yaml` and `local/**/*.yaml` via `.vscode/settings.json` (requires the VS Code YAML extension) and provides inline validation and completion in supported editors.
+
+**REPL grammar** — `grammar/repl.ebnf` is an EBNF (ISO 14977 style) grammar for the line-oriented text syntax accepted by the interactive REPL. It documents all single-line statements, block constructs (`parallel`, `defer`, `for`/`for-parallel`), and their terminals. The REPL grammar is a strict subset of the YAML format — a few statement forms (`expect-fail`, `graphql` with variables, `wallet` with explicit `cache_paths`) are YAML-only.
+
+**Converting YAML to REPL scripts** — use `--to-repl` to translate any YAML scenario into the equivalent `.mn` REPL text script:
+
+```bash
+npm run dsl -- --to-repl examples/send-tokens.yaml > examples/send-tokens.mn
+node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts --to-repl examples/send-tokens.yaml > examples/send-tokens.mn
+```
+
+`.mn` files can be piped directly into the REPL (stdin is read line-by-line until EOF, then deferred steps run):
+
+```bash
+npm run dsl < examples/send-tokens.mn
+node node_modules/tsx/dist/cli.mjs src/dsl/cli.ts < examples/send-tokens.mn
+```
+
+Note: the `mn> ` prompts are written to stdout alongside log output when stdin is not a TTY. Redirect logs to a file with `logging file` at the top of the script to keep output clean.
 
 ### Scenario structure
 
@@ -137,58 +178,59 @@ Import files are flat YAML arrays of steps (no `scenario:` wrapper). They are re
 
 #### Network and configuration
 
-| Statement | Description |
-|---|---|
-| `logging: { consoleLevel, file, fileLevel }` | Configure log output. `file` path is resolved relative to the scenario file's directory. |
-| `config: { network, nodeUrl, indexerUrl, proofServerUrl }` | Set network endpoints |
-| `chain-tip: ~` | Query and print the current block height |
+| Statement                                                  | Description                                                                              |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `logging: { consoleLevel, file, fileLevel }`               | Configure log output. `file` path is resolved relative to the scenario file's directory. |
+| `config: { network, nodeUrl, indexerUrl, proofServerUrl }` | Set network endpoints                                                                    |
+| `chain-tip: ~`                                             | Query and print the current block height                                                 |
 
 #### Wallets
 
-| Statement | Description |
-|---|---|
-| `wallet: { name, mnemonic, cache_paths? }` | Load a wallet from a BIP39 mnemonic |
-| `new-wallet: { name }` | Generate a random wallet and print the seed phrase |
-| `inspect: { wallet }` | Print addresses and balances |
-| `wait: { synced: <wallet> }` | Sync wallet to chain tip (or refresh if already running) |
+| Statement                                  | Description                                                                                                                                     |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wallet: { name, mnemonic, cache_paths? }` | Load a wallet from a BIP39 mnemonic. `cache_paths.syncState` persists sync state between runs (REPL: `wallet <name> <mnemonic...> cache <dir>`) |
+| `new-wallet: { name }`                     | Generate a random wallet and print the seed phrase                                                                                              |
+| `inspect: { wallet }`                      | Print addresses and balances                                                                                                                    |
+| `wait: { synced: <wallet> }`               | Sync wallet to chain tip (or refresh if already running)                                                                                        |
 
 #### Transfers
 
-| Statement | Description |
-|---|---|
-| `send: { from, to, shielded?, unshielded?, name? }` | Send tokens from a wallet |
-| `sweep: { from, to, name? }` | Send all tokens from a wallet to a destination |
-| `wait: { confirmed: <tx-name> }` | Wait for a transaction to appear in a block |
-| `tx-info: { tx }` | Query and display transaction details |
+| Statement                                           | Description                                    |
+| --------------------------------------------------- | ---------------------------------------------- |
+| `send: { from, to, shielded?, unshielded?, name? }` | Send tokens from a wallet                      |
+| `sweep: { from, to, name? }`                        | Send all tokens from a wallet to a destination |
+| `wait: { confirmed: <tx-name> }`                    | Wait for a transaction to appear in a block    |
+| `tx-info: { tx }`                                   | Query and display transaction details          |
 
 #### DUST generation
 
-| Statement | Description |
-|---|---|
-| `designate: { wallet, receiver?, name? }` | Register NIGHT UTXOs for DUST generation |
-| `dedesignate: { wallet, name? }` | Deregister all NIGHT UTXOs from DUST generation |
-| `wait: { dust: { wallet, gte } }` | Poll until a wallet's DUST balance reaches a threshold |
+| Statement                                 | Description                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------ |
+| `designate: { wallet, receiver?, name? }` | Register NIGHT UTXOs for DUST generation                                             |
+| `dedesignate: { wallet, name? }`          | Deregister all NIGHT UTXOs from DUST generation                                      |
+| `wait: { dust: { wallet, gte } }`         | Poll until a wallet's DUST balance reaches a threshold                               |
+| `wait: { night: { wallet, gte } }`        | Poll until a wallet's combined shielded+unshielded NIGHT balance reaches a threshold |
 
 #### Contracts
 
-| Statement | Description |
-|---|---|
-| `deploy: { wallet, managed, witnesses?, name? }` | Deploy a compiled Compact contract |
-| `mint: { wallet, contract, managed, amount, pool?, name?, token-name? }` | Mint fungible tokens |
-| `contract: { address, managed? }` | Query contract public ledger state |
-| `inspect-contract: { managed }` | Show entry points, ZK keys, and decoder info |
-| `graphql: { query, variables?, name? }` | Execute arbitrary GraphQL against the indexer |
+| Statement                                                                | Description                                   |
+| ------------------------------------------------------------------------ | --------------------------------------------- |
+| `deploy: { wallet, managed, witnesses?, name? }`                         | Deploy a compiled Compact contract            |
+| `mint: { wallet, contract, managed, amount, pool?, name?, token-name? }` | Mint fungible tokens                          |
+| `contract: { address, managed? }`                                        | Query contract public ledger state            |
+| `inspect-contract: { managed }`                                          | Show entry points, ZK keys, and decoder info  |
+| `graphql: { query, variables?, name? }`                                  | Execute arbitrary GraphQL against the indexer |
 
 #### Control flow
 
-| Statement | Description |
-|---|---|
-| `sleep: <seconds>` | Pause execution for a given number of seconds |
-| `comment: <text>` | Emit a message to the log |
-| `expect-fail: <inner-step>` | Assert that the inner step throws; fail if it succeeds |
-| `parallel: [<step>, ...]` | Run all listed steps concurrently; implicit barrier waits for all to finish |
-| `for: { var, in: { range: {hi} \| list: [...] }, steps: [...], parallel? }` | Loop over a range or list; use `{var}` in string fields of body steps; set `parallel: true` for concurrent iterations |
-| `defer: [<step>, ...]` | Register cleanup steps that run at scenario exit, even on failure (try/finally); multiple `defer:` blocks accumulate LIFO |
+| Statement                                                                   | Description                                                                                                               |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `sleep: <seconds>`                                                          | Pause execution for a given number of seconds                                                                             |
+| `comment: <text>`                                                           | Emit a message to the log                                                                                                 |
+| `expect-fail: <inner-step>`                                                 | Assert that the inner step throws; fail if it succeeds                                                                    |
+| `parallel: [<step>, ...]`                                                   | Run all listed steps concurrently; implicit barrier waits for all to finish                                               |
+| `for: { var, in: { range: {hi} \| list: [...] }, steps: [...], parallel? }` | Loop over a range or list; use `{var}` in string fields of body steps; set `parallel: true` for concurrent iterations     |
+| `defer: [<step>, ...]`                                                      | Register cleanup steps that run at scenario exit, even on failure (try/finally); multiple `defer:` blocks accumulate LIFO |
 
 ### REPL
 
@@ -224,6 +266,40 @@ mn> help
 `for`/`for-parallel` body lines use `{varname}` to substitute the loop variable into any string field. `for` runs iterations sequentially; `for-parallel` runs them all at once with an implicit barrier. Nesting (`for` inside `for`, `parallel` inside `for`, etc.) is not supported.
 
 The REPL maintains session state (wallets, named transactions, contracts) across commands.
+
+### Examples
+
+Use `run-examples.sh` to run every scenario in `examples/` in sequence and get a pass/fail summary:
+
+```bash
+bash run-examples.sh
+```
+
+> [!IMPORTANT]
+> Scenarios that use `alice` or `bob` wallets (pre-funded wallets loaded from credential files) may run slowly the first time because those wallets must sync from genesis. Similarly, scenarios that generate new wallets (`new-wallet:`) require those wallets to sync to chain tip before any transaction can be submitted. Subsequent runs are faster once the sync-state cache is populated.
+
+| Example                                                   | Description                                           |
+| --------------------------------------------------------- | ----------------------------------------------------- |
+| YAML                                                      | REPL                                                  |
+| ---                                                       | ---                                                   |
+| [`wallet-addresses.yaml`](examples/wallet-addresses.yaml) | [`wallet-addresses.mn`](examples/wallet-addresses.mn) |
+| [`wallet-balances.yaml`](examples/wallet-balances.yaml)   | [`wallet-balances.mn`](examples/wallet-balances.mn)   |
+| [`new-wallet.yaml`](examples/new-wallet.yaml)             | [`new-wallet.mn`](examples/new-wallet.mn)             |
+| [`chain-tip.yaml`](examples/chain-tip.yaml)               | [`chain-tip.mn`](examples/chain-tip.mn)               |
+| [`send-tokens.yaml`](examples/send-tokens.yaml)           | [`send-tokens.mn`](examples/send-tokens.mn)           |
+| [`sweep.yaml`](examples/sweep.yaml)                       | [`sweep.mn`](examples/sweep.mn)                       |
+| [`tx-info.yaml`](examples/tx-info.yaml)                   | [`tx-info.mn`](examples/tx-info.mn)                   |
+| [`designate.yaml`](examples/designate.yaml)               | [`designate.mn`](examples/designate.mn)               |
+| [`wait-dust.yaml`](examples/wait-dust.yaml)               | [`wait-dust.mn`](examples/wait-dust.mn)               |
+| [`deploy.yaml`](examples/deploy.yaml)                     | [`deploy.mn`](examples/deploy.mn)                     |
+| [`mint.yaml`](examples/mint.yaml)                         | [`mint.mn`](examples/mint.mn)                         |
+| [`contract.yaml`](examples/contract.yaml)                 | [`contract.mn`](examples/contract.mn)                 |
+| [`inspect-contract.yaml`](examples/inspect-contract.yaml) | [`inspect-contract.mn`](examples/inspect-contract.mn) |
+| [`graphql.yaml`](examples/graphql.yaml)                   | [`graphql.mn`](examples/graphql.mn)                   |
+| [`expect-fail.yaml`](examples/expect-fail.yaml)           | [`expect-fail.mn`](examples/expect-fail.mn)           |
+| [`parallel.yaml`](examples/parallel.yaml)                 | [`parallel.mn`](examples/parallel.mn)                 |
+| [`parallel-for.yaml`](examples/parallel-for.yaml)         | [`parallel-for.mn`](examples/parallel-for.mn)         |
+| [`load-test.yaml`](examples/load-test.yaml)               | [`load-test.mn`](examples/load-test.mn)               |
 
 ---
 

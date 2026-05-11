@@ -1,0 +1,22 @@
+# Scenario: mint-tokens
+
+logging info
+logging file /work/examples/mint.jsonl debug
+# wallet "alice": cache_paths not representable in text syntax
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic
+# wallet "bob": cache_paths not representable in text syntax
+wallet bob hotel west kitten uphold west only trend very direct clown evoke scare beauty guess festival mandate rose valid toy west unaware filter moment jungle
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+wait synced alice
+inspect alice
+deploy ./contracts/managed/fungible-token from alice witnesses ./contracts/witness-provider/fungible-token.js as ft
+mint 1000000 from alice at ft managed ./contracts/managed/fungible-token token ft-token as mint1
+wait confirmed mint1
+send 10000 ft-token from alice to bob shielded as tx-send-ft
+wait confirmed tx-send-ft
+wait synced alice
+inspect alice
+contract ft managed ./contracts/managed/fungible-token

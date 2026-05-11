@@ -820,3 +820,75 @@ Sweeps all funds to a specified destination, waits for the sweep transaction to 
 Text/REPL syntax: `destroy-wallet <wallet> to <dest> [as <name>]`
 
 If the wallet has no funds (sweep is a no-op), the cache is still deleted.
+
+## REPL Output Syntax Coloring (deferred)
+
+The REPL and DSL CLI currently emit all structured output through the logger, which colors lines by log level only (e.g. `INFO` in green, `WARN` in yellow). A richer coloring scheme would improve readability during interactive sessions.
+
+### Proposed scheme
+
+Each log line produced by an executor function has three visually distinct parts:
+
+| Part | Example | Proposed color |
+|---|---|---|
+| Command name (prefix before `:`) | `inspect:` | **bold cyan** |
+| Summary text (after `:`, before the data object) | `wallet "demo" on preprod` | default / white |
+| Structured data (the YAML-style key/value block) | `unshielded: "mn_addr…"` | dim / grey |
+
+Log level badges (`INFO`, `WARN`, etc.) retain their existing coloring and continue to appear at the left margin.
+
+### Implementation path
+
+The cleanest approach is to add an optional `style` hint to the logger's call signature rather than adding ANSI codes at every call site:
+
+1. **`src/core/logger.ts`** — add an optional third argument (or a tagged-template helper) that wraps the message prefix in the command-name color and dims the data keys.
+2. **`src/dsl/runtime/executor.ts`** — update the handful of `logger.info(…)` calls that follow the `command: summary` convention to opt in to the new style. No change needed for calls that don't follow that pattern.
+3. **`src/dsl/repl.ts`** — no changes needed; the logger handles rendering.
+
+ANSI codes should be suppressed when stdout is not a TTY (i.e. when output is piped or redirected). Node's `process.stdout.isTTY` is the standard gate.
+
+### Scope note
+
+This is a pure presentation change with no effect on the AST, parser, executor logic, or file formats. It can be implemented incrementally: adding coloring to a single executor function at a time is safe.
+
+## SIGINT (Ctrl-C) in the REPL
+
+### Current behaviour
+
+`readline.createInterface` is created with `terminal: true` and no `'SIGINT'` handler registered. Node.js readline's built-in default for an unhandled `SIGINT` is to call `rl.close()`, which fires the `'close'` event. The `close` handler runs all registered `defer:` groups in LIFO order and then resolves the outer `startRepl()` Promise, after which `cli.ts` calls `process.exit(0)`.
+
+Consequence:
+- **Ctrl-C at the `mn>` prompt** — clean exit, deferred steps run normally.
+- **Ctrl-C while a command is running** — readline closes immediately. The deferred steps begin executing. But the in-flight async command (`executeStmt`) is still running as a dangling Promise, concurrently with the deferred steps. When the in-flight command eventually resolves or rejects, it calls `rl.resume()` / `rl.prompt()` on the closed interface (no-ops). The process exits after `process.exit(0)` is called at the end of `close`, regardless of the dangling command's fate.
+
+### Why "interrupt current command" is unsafe for transaction operations
+
+The SDK does not provide command-level atomicity. A transaction operation (`send`, `deploy`, `mint`, `designate`, `sweep`) passes through three stages:
+
+1. **Balancing** — `stateRef.modifyEffect` atomically updates the unshielded wallet's in-memory state: the inputs selected by `makeTransfer → #prepareOffer → CoreWallet.spendUtxos` are moved from `availableUtxos` to `pendingUtxos`. This happens before any network call.
+2. **Proving** — the ZK proof is computed locally (CPU-intensive, 30–60 s). Network has not been touched yet.
+3. **Submission** — the signed, finalised transaction is submitted to the relay node via WebSocket.
+
+Interrupting at any of these stages leaves the wallet in a state that cannot be cleaned up without the transaction object (needed for `facade.revertTransaction`) or a full restart:
+
+- Interrupt during **balancing**: inputs are pending in `stateRef`. No external API exists to roll back a `stateRef.modifyEffect` call after it has returned.
+- Interrupt during **proving**: same pending-inputs problem; proof server connection is leaked.
+- Interrupt during **submission**: the transaction may or may not have reached the relay. The inputs are pending. Whether the transaction eventually confirms on-chain cannot be determined without an external indexer query.
+
+In all three cases, the wallet facade's in-memory state is inconsistent until either (a) the transaction confirms and `applyUpdate` clears the pending set, or (b) the facade is stopped and restarted, which triggers a fresh subscription and reconciles pending state against confirmed chain state.
+
+**Polling-only operations** (`wait synced`, `wait confirmed`, `wait dust`, `wait night`) are safe to interrupt. They modify no wallet state — they only read from the indexer or from the running facade's observable. Interrupting a polling loop via a shared `AbortController` / cancellation token is technically feasible and would not leave the system inconsistent.
+
+### Recommendation
+
+The cleanest safe augmentation — without a full refactor to thread `AbortController` through all executor functions — is a **two-press escape hatch**:
+
+- First Ctrl-C: print `\n^C (press again to force-exit; deferred steps may be skipped)` and set a flag.
+- Second Ctrl-C within ~3 s: call `rl.close()` immediately, exiting without waiting for any in-flight command.
+- If no second Ctrl-C arrives, clear the flag.
+
+This matches the behaviour of many long-running CLI tools (e.g. `git push`, certain `npm` commands). Users who need a clean exit simply wait for the current command to finish; users who need to force-quit can do so at the cost of possibly skipping deferred cleanup and leaving a pending wallet state.
+
+Implementing selective interrupt only for polling operations (without the two-press pattern) is also feasible via a module-level `AbortController` that `waitForConfirmation`, `waitForDustBalance`, and `waitForNightBalance` check at each poll interval. This would let Ctrl-C unblock a long `wait confirmed` or `wait dust` without touching transaction state.
+
+Both augmentations are deferred pending user demand.

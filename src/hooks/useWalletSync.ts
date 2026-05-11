@@ -453,12 +453,12 @@ export function useWalletSync(
     if (!inst) { setMintTxStatus({ stage: 'failed', error: 'Wallet not connected' }); return; }
     try {
       setMintResult(null);
-      const txHash = await mintUnshieldedTokens(
+      const result = await mintUnshieldedTokens(
         inst, net, contractAddress, BUILTIN_FT_MANAGED, amount,
         (stage: TxProgressStage) => setMintTxStatus({ stage }),
       );
-      setMintResult({ txHash, tokenType: contractAddress });
-      setMintTxStatus({ stage: 'pending', txHash });
+      setMintResult({ txHash: result.txHash, tokenType: result.tokenType });
+      setMintTxStatus({ stage: 'pending', txHash: result.txHash });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       logger.error('MintUnshielded failed', e);

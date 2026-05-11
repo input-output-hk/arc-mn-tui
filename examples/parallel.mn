@@ -1,0 +1,26 @@
+# Scenario: parallel-send
+
+logging info
+logging file /work/examples/parallel.jsonl debug
+# wallet "alice": cache_paths not representable in text syntax
+wallet alice assume inhale plug service icon amount emerge enable attitude auto session sunny meat calm short flame suggest modify surge deliver mean alpha unfair olympic
+# wallet "bob": cache_paths not representable in text syntax
+wallet bob hotel west kitten uphold west only trend very direct clown evoke scare beauty guess festival mandate rose valid toy west unaware filter moment jungle
+config network preprod
+config indexer https://indexer.preprod.midnight.network/api/v4/graphql
+config relay https://rpc.preprod.midnight.network
+config proof http://localhost:6300
+wait synced alice
+wait synced bob
+inspect alice
+inspect bob
+parallel
+  send 10 NIGHT from alice to bob as alice_to_bob
+  send 10 NIGHT from bob to alice as bob_to_alice
+end
+wait confirmed alice_to_bob
+wait confirmed bob_to_alice
+wait synced alice
+wait synced bob
+inspect alice
+inspect bob

@@ -1,0 +1,5 @@
+# Scenario: inspect-contract
+
+logging info
+logging file /work/examples/inspect-contract.jsonl debug
+inspect-contract ./contracts/managed/fungible-token

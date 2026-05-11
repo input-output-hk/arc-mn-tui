@@ -1,6 +1,6 @@
 import type { Scenario, Stmt, LoggingStmt, ConfigStmt, WalletStmt, CommentStmt, InspectStmt, SendStmt, DesignateStmt, DedesignateStmt, DeployStmt, MintStmt, ContractStmt, WaitStmt, SleepStmt, ChainTipStmt, NewWalletStmt, SweepStmt, DestroyWalletStmt, TxInfoStmt, ExpectFailStmt, InspectContractStmt, GraphqlStmt, DeferStmt, ParallelStmt, ForStmt } from '../ast.js';
 import { ExecutionContext } from './context.js';
-import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, preSeedSyncState, stopWalletFacade, deleteSyncStateCache, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, NIGHT_TOKEN_ID, type RegisteredUtxo, type DustContributor, type DustGeneration, type SendRequest } from '../../core/wallet.js';
+import { deriveKeys, computeAddresses, startAndSync, refreshSync, sendTokens, designateForDust, dedesignateFromDust, deployManagedContract, mintShieldedTokens, mintUnshieldedTokens, queryContractState, waitForConfirmation, generateWallet, preSeedSyncState, deleteSyncStateCache, queryChainTip, queryTxInfo, inspectContract, runGraphql, waitForDustBalance, parseDustAmount, waitForNightBalance, parseNightAmount, NIGHT_TOKEN_ID, type RegisteredUtxo, type DustContributor, type DustGeneration, type SendRequest } from '../../core/wallet.js';
 import { isPgpArmored, decryptWithGpg } from '../../core/gpg.js';
 import { logger } from '../../core/logger.js';
 
@@ -174,6 +174,7 @@ function applyVars(stmt: Stmt, vars: Vars): Stmt {
         case 'synced':    return { ...stmt, condition: { ...cond, wallet: i(cond.wallet) } };
         case 'confirmed': return { ...stmt, condition: { ...cond, tx: i(cond.tx) } };
         case 'dust-gte':  return { ...stmt, condition: { ...cond, wallet: i(cond.wallet), amount: i(cond.amount) } };
+        case 'night-gte': return { ...stmt, condition: { ...cond, wallet: i(cond.wallet), amount: i(cond.amount) } };
       }
     }
 
@@ -451,11 +452,14 @@ async function executeMint(stmt: MintStmt, ctx: ExecutionContext): Promise<void>
 
   let txHash: string;
   if (pool === 'unshielded') {
-    txHash = await mintUnshieldedTokens(w, ctx.network, contractAddress, stmt.managed, amount);
+    const result = await mintUnshieldedTokens(w, ctx.network, contractAddress, stmt.managed, amount);
+    txHash = result.txHash;
     if (stmt.tokenName) {
-      // For unshielded tokens the token ID is the contract address itself.
-      ctx.addToken(stmt.tokenName, contractAddress);
-      logger.info(`mint: token type bound as "${stmt.tokenName}"`, { tokenType: contractAddress });
+      // The on-chain token type is the first 32 bytes of the contract address (64-char hex).
+      // Both shielded and unshielded variants of the same fungible token share this type ID;
+      // the pool (shielded vs unshielded) is always specified separately at send time.
+      ctx.addToken(stmt.tokenName, result.tokenType);
+      logger.info(`mint: token type bound as "${stmt.tokenName}"`, { tokenType: result.tokenType });
     }
   } else {
     const result = await mintShieldedTokens(w, ctx.network, contractAddress, stmt.managed, amount);
@@ -527,6 +531,12 @@ async function executeWait(stmt: WaitStmt, ctx: ExecutionContext): Promise<void>
       await waitForDustBalance(w, ctx.network, threshold);
       break;
     }
+    case 'night-gte': {
+      const w         = ctx.getWallet(cond.wallet);
+      const threshold = parseNightAmount(cond.amount);
+      await waitForNightBalance(w, ctx.network, threshold);
+      break;
+    }
   }
 }
 
@@ -566,9 +576,6 @@ async function executeNewWallet(stmt: NewWalletStmt, ctx: ExecutionContext): Pro
 // sweep
 // ---------------------------------------------------------------------------
 
-/** 0.01 NIGHT in raw units — reserved to cover unshielded NIGHT transfer fees. */
-const SWEEP_NIGHT_FEE_BUFFER = 10_000n;
-
 async function executeSweep(stmt: SweepStmt, ctx: ExecutionContext): Promise<void> {
   const source = ctx.getWallet(stmt.from);
 
@@ -591,15 +598,11 @@ async function executeSweep(stmt: SweepStmt, ctx: ExecutionContext): Promise<voi
     if (amount > 0n) requests.push({ type: 'shielded', tokenId, amount, to: shieldedTo });
   }
 
-  // Unshielded pool — NIGHT fees are paid in NIGHT, so leave a small buffer.
+  // Unshielded pool — transaction fees are paid in DUST, not NIGHT, so the
+  // full NIGHT balance can be swept without reserving any buffer.
   const unshieldedTo = resolveRecipient(stmt.to, 'unshielded', ctx);
   for (const [tokenId, amount] of Object.entries(balances.unshielded)) {
-    if (tokenId === NIGHT_TOKEN_ID) {
-      const sendable = amount > SWEEP_NIGHT_FEE_BUFFER ? amount - SWEEP_NIGHT_FEE_BUFFER : 0n;
-      if (sendable > 0n) requests.push({ type: 'unshielded', tokenId, amount: sendable, to: unshieldedTo });
-    } else {
-      if (amount > 0n) requests.push({ type: 'unshielded', tokenId, amount, to: unshieldedTo });
-    }
+    if (amount > 0n) requests.push({ type: 'unshielded', tokenId, amount, to: unshieldedTo });
   }
 
   if (requests.length === 0) {
@@ -640,9 +643,10 @@ async function executeDestroyWallet(stmt: DestroyWalletStmt, ctx: ExecutionConte
     logger.info(`destroy-wallet: "${stmt.wallet}" sweep confirmed`);
   }
 
-  // Stop facade, then delete cache.
+  // Delete the on-disk sync-state cache but leave the facade running.
+  // Stopping the facade here would force any subsequent "wait synced" on this
+  // wallet (e.g. in a post-destroy inspection loop) to do a full genesis scan.
   const instance = ctx.getWallet(stmt.wallet);
-  await stopWalletFacade(instance);
   deleteSyncStateCache(instance);
   logger.info(`destroy-wallet: "${stmt.wallet}" complete`);
 }

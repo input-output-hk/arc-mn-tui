@@ -1266,7 +1266,7 @@ export async function mintUnshieldedTokens(
   managed:         string,
   amount:          bigint,
   onProgress?:     TxProgressCallback,
-): Promise<string> {
+): Promise<MintResult> {
   const cleanAddr      = contractAddress.replace(/^0x/i, '');
   const absManaged     = expandPath(managed);
   const contractJs     = path.join(absManaged, 'contract', 'index.js');
@@ -1327,9 +1327,14 @@ export async function mintUnshieldedTokens(
     `mint unshielded from ${cleanAddr}`,
   );
   const txHash = result.public.txId as string;
+  // Derive the canonical token type the same way the Zswap layer does: rawTokenType(domainSep, contract).
+  // The domain separator is the tokenIdBytes passed to the circuit; the result is the same type ID
+  // used for both shielded and unshielded coins of this contract.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const tokenType = (ledger as any).rawTokenType(tokenIdBytes, cleanAddr) as string;
 
-  logger.info(`mint: minted ${amount} unshielded tokens`, { txHash, contract: cleanAddr, recipient: unshieldedAddr });
-  return txHash;
+  logger.info(`mint: minted ${amount} unshielded tokens`, { txHash, tokenType, contract: cleanAddr, recipient: unshieldedAddr });
+  return { txHash, tokenType };
 }
 
 /** Serialise contract state for display. */
@@ -1483,6 +1488,87 @@ export async function waitForDustBalance(
   logger.info(`wait: "${instance.name}" DUST balance reached threshold`, {
     balance:   formatDust(balance),
     threshold: formatDust(threshold),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// waitForNightBalance — poll until combined shielded+unshielded NIGHT >= threshold
+// ---------------------------------------------------------------------------
+
+const NIGHT_DECIMALS = 6;
+
+export function parseNightAmount(amount: string): bigint {
+  const trimmed = amount.trim();
+  const dotIdx  = trimmed.indexOf('.');
+  if (dotIdx === -1) {
+    return BigInt(trimmed) * (10n ** BigInt(NIGHT_DECIMALS));
+  }
+  const intPart  = trimmed.slice(0, dotIdx)  || '0';
+  const fracPart = trimmed.slice(dotIdx + 1).padEnd(NIGHT_DECIMALS, '0').slice(0, NIGHT_DECIMALS);
+  return BigInt(intPart) * (10n ** BigInt(NIGHT_DECIMALS)) + BigInt(fracPart);
+}
+
+function formatNightRaw(raw: bigint): string {
+  const scale = 10n ** BigInt(NIGHT_DECIMALS);
+  const major = raw / scale;
+  const minor = raw % scale;
+  return `${major}.${String(minor).padStart(NIGHT_DECIMALS, '0')} NIGHT`;
+}
+
+export async function waitForNightBalance(
+  instance:  WalletInstance,
+  network:   NetworkConfig,
+  threshold: bigint,
+  timeoutMs: number = 30 * 60 * 1000,
+): Promise<void> {
+  if (!instance.facade) {
+    logger.info(`wallet "${instance.name}": auto-syncing before wait night`);
+    await startAndSync(instance, network);
+  }
+
+  logger.info(`wait: polling NIGHT balance for "${instance.name}" (target >= ${formatNightRaw(threshold)})`);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const state = await Rx.firstValueFrom(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (instance.facade.state() as Rx.Observable<any>).pipe(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      Rx.filter((s: any) => {
+        if (!s.isSynced) return false;
+        const shielded   = (s.shielded.balances   as Record<string, bigint>)[NIGHT_TOKEN_ID] ?? 0n;
+        const unshielded = (s.unshielded.balances as Record<string, bigint>)[NIGHT_TOKEN_ID] ?? 0n;
+        const total = shielded + unshielded;
+        logger.debug(`wait night: "${instance.name}" balance = ${formatNightRaw(total)}`);
+        return total >= threshold;
+      }),
+      Rx.timeout(timeoutMs),
+    ),
+  );
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const shielded   = ((state as any).shielded.balances   as Record<string, bigint>)[NIGHT_TOKEN_ID] ?? 0n;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const unshielded = ((state as any).unshielded.balances as Record<string, bigint>)[NIGHT_TOKEN_ID] ?? 0n;
+  const total = shielded + unshielded;
+
+  const registeredUtxoList = extractRegisteredUtxos(state as any); // eslint-disable-line @typescript-eslint/no-explicit-any
+  instance.balances = {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    shielded:               (state as any).shielded.balances   as Record<string, bigint>,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    unshielded:             (state as any).unshielded.balances as Record<string, bigint>,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dust:                   (state as any).dust.balance(new Date()) as bigint,
+    dustGeneration:         extractDustGeneration(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
+    unregisteredNightUtxos: extractUnregisteredNightCount(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
+    registeredNightUtxos:   registeredUtxoList.length,
+    registeredUtxoList,
+    dustContributorList:    extractDustContributors(state as any), // eslint-disable-line @typescript-eslint/no-explicit-any
+  };
+
+  logger.info(`wait: "${instance.name}" NIGHT balance reached threshold`, {
+    balance:   formatNightRaw(total),
+    threshold: formatNightRaw(threshold),
   });
 }
 
