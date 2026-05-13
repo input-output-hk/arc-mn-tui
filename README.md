@@ -1,5 +1,9 @@
 # Midnight TUI & Transaction DSL
 
+> [!TIP]
+>
+> 👉 Please consider using [dusk-wallet](https://github.com/shieldedtech/dusk-wallet) from [ShieldedTech](https://github.com/shieldedtech): it is a non-production reference wallet for Midnight that provides single-command wallet operations across three runtime contexts: non-interactive CLI, browser library, and interactive terminal dashboard.
+
 > [!IMPORTANT]
 > This software is feature-complete and no new features are planned. It is casually maintained: bug fixes and dependency upgrades will occur informally as resources permit.
 
